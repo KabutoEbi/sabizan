@@ -14,7 +14,7 @@ namespace Sabizan.Editor
             Directory.CreateDirectory("Builds/Windows");
             var options = new BuildPlayerOptions
             {
-                scenes = new[] { "Assets/Scenes/SampleScene.unity" },
+                scenes = new[] { "Assets/Scenes/TitleScene.unity", "Assets/Scenes/SampleScene.unity" },
                 locationPathName = "Builds/Windows/Sabizan.exe",
                 target = BuildTarget.StandaloneWindows64,
                 options = BuildOptions.Development

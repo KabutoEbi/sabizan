@@ -6,6 +6,7 @@ using Sabizan.Core;
 using Sabizan.Network;
 using UnityEngine;
 using UnityEngine.InputSystem;
+using UnityEngine.SceneManagement;
 using NVector3 = System.Numerics.Vector3;
 using PlayerInput = Sabizan.Core.PlayerInput;
 
@@ -40,10 +41,17 @@ namespace Sabizan
         Font font;
         GUIStyle titleStyle, textStyle, smallStyle, buttonStyle, boxStyle;
 
-        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
-        static void Bootstrap()
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
+        static void RegisterSceneBootstrap()
         {
-            if (FindAnyObjectByType<GameManager>() == null) new GameObject("GameManager").AddComponent<GameManager>();
+            SceneManager.sceneLoaded -= BootstrapLobby;
+            SceneManager.sceneLoaded += BootstrapLobby;
+        }
+
+        static void BootstrapLobby(Scene scene, LoadSceneMode mode)
+        {
+            if (scene.name == TitleScreen.LobbyScene && FindAnyObjectByType<GameManager>() == null)
+                new GameObject("GameManager").AddComponent<GameManager>();
         }
         void Awake()
         {

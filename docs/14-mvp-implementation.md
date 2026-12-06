@@ -6,9 +6,9 @@
 
 ## 1. すぐに動かす
 
-1. Unityで `Assets/Scenes/SampleScene.unity` を開いてPlayする。
-2. `LOCAL TEST / START & JOIN` を押す。
-3. 2人目以降はWindowsビルドを起動し、`127.0.0.1:7777` に `JOIN SERVER` する。
+1. Unityで `Assets/Scenes/TitleScene.unity` を開いてPlayし、**はじめる** を押す。
+2. ロビーで **ローカルテスト** を押す。
+3. 2人目以降はWindowsビルドを起動して **はじめる** を押し、**接続先を変更** で `127.0.0.1:7777` を指定して **出陣 / PLAY** を押す。
 
 `GameManager` は起動時に自動生成されます。シーンへのPrefab配置やInspector設定は不要です。
 ローカルテストのサーバーはループバックのみで待ち受け、Playを停止すると終了します。
