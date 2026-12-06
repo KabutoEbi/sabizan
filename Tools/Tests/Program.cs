@@ -1,0 +1,259 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Linq;
+using System.Net.Sockets;
+using System.Numerics;
+using System.Threading;
+using Sabizan.Core;
+using Sabizan.Network;
+
+internal static class Program
+{
+    static int passed, failed;
+    static readonly Dictionary<int, PlayerInput> commands = new Dictionary<int, PlayerInput>();
+    static void Main()
+    {
+        Test("movement, sprint stamina, crouch, jump and no fall damage", Movement);
+        Test("wall collision, step, roof climbing and non-climbable walls", Terrain);
+        Test("player collision remains active during spawn protection", PlayerCollision);
+        Test("protection blocks attacks and damage, dodge has no immunity", Protection);
+        Test("one swing hits multiple people only once", MultiHit);
+        Test("body multipliers and lethal neck contact", BodyParts);
+        Test("guard, deflect and attacking blade collisions", Guards);
+        Test("same-tick trade credits both kills and deaths", Trade);
+        Test("simultaneous attackers share kill credit", SharedKill);
+        Test("death, random respawn, healing and streak reset", Respawn);
+        Test("inn locks movement and combat, heals and ejects after 10 seconds", Inn);
+        Test("disconnect leaves a vulnerable body for 30 seconds", Logout);
+        Test("client prediction replays the same movement", Prediction);
+        Test("bounded pose rewind compensates latency without bypassing protection", Rewind);
+        Test("protocol roundtrip and invalid input validation", Protocol);
+        Test("real TCP: eight clients, full rejection, replication and disconnect", Network);
+        Test("eight-player simulation tick budget", TickBudget);
+        Console.WriteLine($"{passed} passed, {failed} failed");
+        Environment.ExitCode = failed == 0 ? 0 : 1;
+    }
+    static void Test(string name, Action test)
+    {
+        try { commands.Clear(); test(); Console.WriteLine("PASS " + name); passed++; }
+        catch (Exception ex) { Console.Error.WriteLine("FAIL " + name + ": " + ex); failed++; }
+    }
+    static void Check(bool value, string reason) { if (!value) throw new Exception(reason); }
+    static PlayerState Add(GameSimulation sim, Vector3 position)
+    {
+        var p = sim.Join("Test"); p.Position = position; p.Invulnerable = 0; p.CombatTime = 100;
+        return p;
+    }
+    static void Step(GameSimulation sim, int count = 1)
+    { for (int i = 0; i < count; i++) sim.Step(commands); }
+    static void Input(PlayerState p, Buttons b = Buttons.None, float x = 0, float z = 0, float pitch = 0)
+    { commands[p.Id] = new PlayerInput { Sequence = p.Ack + 1, Buttons = b, X = x, Z = z, Yaw = p.Yaw, Pitch = pitch }; }
+    static void Strike(PlayerState p, float pitch = 0)
+    {
+        p.Drawn = true; p.AttackId++; p.AttackTime = Rules.Recovery + Rules.Active / 2 + Rules.Dt;
+        Input(p, p.Crouched ? Buttons.Crouch : Buttons.None, pitch: pitch);
+    }
+    static void Movement()
+    {
+        var sim = new GameSimulation(); var p = Add(sim, Vector3.Zero);
+        Input(p, z: 1); Step(sim, 30); float run = p.Position.Z; Check(run > 4 && run < 5, "run speed");
+        p.Position = Vector3.Zero; Input(p, Buttons.Sprint, z: 1); Step(sim, 30);
+        Check(p.Position.Z > run + 2 && p.Stamina < 90, "sprint cost");
+        Input(p, Buttons.Crouch, z: 1); Step(sim); Check(p.Crouched, "crouch");
+        Input(p, Buttons.Jump); Step(sim); Check(p.Position.Y > 0, "jump");
+        Input(p); Step(sim, 60); Check(p.Grounded && Math.Abs(p.Hp - 100) < .01, "fall damage");
+        p.Hp = 50; p.CombatTime = 0; Step(sim, 30); Check(p.Hp > 54, "out of combat healing");
+    }
+    static void Terrain()
+    {
+        var sim = new GameSimulation(); var p = Add(sim, new Vector3(-15, 0, -10));
+        Input(p, z: 1); Step(sim, 30); Check(p.Position.Z < -9.3f, "wall penetration");
+        Input(p, Buttons.Climb); Step(sim); Input(p); Step(sim, 24);
+        Check(p.Position.Y > 3.29f && p.Position.Y < 3.4f, "roof climb");
+        Input(p, z: 1); Step(sim, 20); Check(p.Position.Y > 3.2f, "roof traversal");
+        p.Position = new Vector3(5, 0, 10.4f); p.Grounded = true; Input(p, z: 1); Step(sim, 7); Check(p.Position.Y >= .39f, "step up");
+        p.Position = new Vector3(27, 0, -33); p.Grounded = true; Input(p, Buttons.Climb); Step(sim); Check(p.ClimbTime <= 0, "storehouse must not be climbable");
+    }
+    static void PlayerCollision()
+    {
+        var sim = new GameSimulation(); var a = Add(sim, Vector3.Zero); var b = Add(sim, Vector3.Zero);
+        a.Invulnerable = b.Invulnerable = 4; Step(sim);
+        Check(Vector3.Distance(a.Position, b.Position) >= Rules.Radius * 2 - .01f, "protected actors overlap");
+    }
+    static void Protection()
+    {
+        var sim = new GameSimulation(); var a = Add(sim, Vector3.Zero); var b = Add(sim, new Vector3(0, 0, 1.5f));
+        a.Invulnerable = 2; Input(a, Buttons.Attack); Step(sim); Check(!a.Attacking, "protected attack");
+        a.Invulnerable = 0; b.Invulnerable = 2; Strike(a); Step(sim); Check(b.Hp == 100, "protected damage");
+        b.Invulnerable = 0; b.DodgeTime = .3f; b.DodgeDirection = Vector3.Zero; Strike(a); Step(sim); Check(b.Hp < 100, "dodge received no damage");
+    }
+    static void MultiHit()
+    {
+        var sim = new GameSimulation(); var a = Add(sim, Vector3.Zero);
+        var b = Add(sim, new Vector3(-.5f, 0, 1.3f)); var c = Add(sim, new Vector3(.5f, 0, 1.3f));
+        Input(a, Buttons.Attack); Step(sim); Input(a); Step(sim, 24);
+        Check(b.Hp < 100 && c.Hp < 100, $"multi target {b.Hp}/{c.Hp}");
+        Check(b.Hp >= 58 && c.Hp >= 58, "multiple body hits from a single swing");
+        b.Hp = c.Hp = 20; a.AttackTime = 0; Input(a, Buttons.Attack); Step(sim); Input(a); Step(sim, 24);
+        Check(a.Kills == 2 && a.Streak == 2 && b.Deaths == 1 && c.Deaths == 1, "multi kill statistics");
+    }
+    static void BodyParts()
+    {
+        var sim = new GameSimulation(); var a = Add(sim, Vector3.Zero); var b = Add(sim, new Vector3(0, 0, 1.6f));
+        Strike(a); Step(sim); Check(b.Hp == 58 && b.Stun > 0, "torso damage");
+        b.Hp = 100; Strike(a, .2f); Step(sim); Check(b.Dead && b.Deaths == 1 && a.Kills == 1, "lethal neck condition");
+    }
+    static void Guards()
+    {
+        foreach (bool deflect in new[] { false, true })
+        {
+            commands.Clear(); var sim = new GameSimulation(); var a = Add(sim, Vector3.Zero); var b = Add(sim, new Vector3(0, 0, 1.4f));
+            b.Yaw = (float)Math.PI; b.Drawn = true; Strike(a); Input(b, Buttons.Guard | (deflect ? Buttons.Deflect : Buttons.None)); Step(sim);
+            Check(b.Hp == 100 && a.Effect == 2 && b.Stamina < 100, "guard failed " + deflect);
+        }
+        commands.Clear(); var clash = new GameSimulation(); var c = Add(clash, Vector3.Zero); var d = Add(clash, new Vector3(0, 0, 1.4f));
+        d.Yaw = (float)Math.PI; Strike(c); Strike(d); Step(clash);
+        Check(c.Hp == 100 && d.Hp == 100 && c.Effect == 2 && d.Effect == 2, "blade clash");
+    }
+    static void Trade()
+    {
+        var sim = new GameSimulation(); var a = Add(sim, Vector3.Zero); var b = Add(sim, new Vector3(0, 0, 1.4f));
+        b.Yaw = (float)Math.PI; b.Crouched = true; a.Hp = b.Hp = 20; Strike(a); Strike(b); Step(sim);
+        Check(a.Dead && b.Dead && a.Kills == 1 && b.Kills == 1 && a.Deaths == 1 && b.Deaths == 1, $"trade {a.Hp}/{b.Hp}, K {a.Kills}/{b.Kills}");
+        Check(a.Streak == 0 && b.Streak == 0, "dead streak");
+    }
+    static void SharedKill()
+    {
+        var sim = new GameSimulation(); var a = Add(sim, new Vector3(-.4f, 0, 0)); var b = Add(sim, new Vector3(.4f, 0, 0));
+        var victim = Add(sim, new Vector3(0, 0, 1.3f)); victim.Hp = 60;
+        a.Yaw = .3f; b.Yaw = -.3f; b.Crouched = true; Strike(a); Strike(b); Step(sim);
+        Check(victim.Dead && a.Kills == 1 && b.Kills == 1, $"shared kill {victim.Hp} {a.Kills}/{b.Kills}");
+    }
+    static void Respawn()
+    {
+        var sim = new GameSimulation(2); var p = Add(sim, Vector3.Zero); p.Streak = 5; p.BestStreak = 5;
+        Input(p, Buttons.Respawn); Step(sim); Input(p);
+        Check(p.Dead && p.Deaths == 1 && p.Streak == 0, "voluntary death");
+        Step(sim, 149); Check(p.Dead, "early respawn"); Step(sim, 3);
+        Check(!p.Dead && p.Invulnerable > 4.8f && p.Hp == 100 && p.Stamina == 100 && !p.Drawn && p.BestStreak == 5, "respawn reset");
+        Check(p.Position.LengthSquared() > 9, "same respawn location");
+    }
+    static void Inn()
+    {
+        var sim = new GameSimulation(); var p = Add(sim, new Vector3(0, 0, 22)); p.Hp = p.Stamina = 10; p.Drawn = true;
+        Step(sim); Check(p.Eating && !p.Drawn, "entry"); var position = p.Position;
+        Input(p, Buttons.Attack | Buttons.Jump, z: 1); Step(sim, 299);
+        Check(p.Eating && p.Position == position && !p.Attacking, "meal movement/time");
+        Input(p); Step(sim, 3);
+        Check(!p.Eating && p.Hp == 100 && p.Stamina == 100 && p.MealCooldown > 14 && p.Position == WorldMap.InnExit, "meal completion");
+        Check(p.Invulnerable == 0, "exit immunity"); p.Position = new Vector3(0, 0, 22);
+        Check(!p.CanFight, "inn interior must always be safe");
+        Step(sim); Check(!p.Eating && p.Position == WorldMap.InnExit, "reentry cooldown");
+    }
+    static void Logout()
+    {
+        var sim = new GameSimulation(); var a = Add(sim, Vector3.Zero); var b = Add(sim, new Vector3(0, 0, 1.5f)); b.Hp = 20; b.Streak = 3;
+        sim.Disconnect(b.Id); Check(!b.Connected && b.Streak == 0, "logout state"); Strike(a); Step(sim);
+        Check(b.Dead && b.Deaths == 1 && a.Kills == 1, "logout body is not vulnerable");
+        Step(sim, 897); Check(sim.Players.Contains(b), "early ghost removal"); Step(sim, 5); Check(!sim.Players.Contains(b), "late ghost removal");
+    }
+    static void Prediction()
+    {
+        var sim = new GameSimulation(); var p = Add(sim, Vector3.Zero); var copy = p.Copy();
+        for (int i = 0; i < 120; i++)
+        {
+            Input(p, i == 5 ? Buttons.Jump : Buttons.Sprint, x: .4f, z: .8f);
+            var input = commands[p.Id]; GameSimulation.MoveActor(copy, input); Step(sim);
+            Check(Vector3.DistanceSquared(copy.Position, p.Position) < .000001f && Math.Abs(copy.Stamina - p.Stamina) < .001f, "prediction divergence");
+        }
+    }
+    static void Protocol()
+    {
+        var sim = new GameSimulation(); var p = Add(sim, new Vector3(3, 1, 7)); p.Name = "剣士"; p.Kills = 7; p.ClimbTime = .3f; p.DodgeDirection = Vector3.UnitZ;
+        byte[] bytes = Wire.Snapshot(sim.Capture(p.Id, 17)); Check(bytes.Length < Wire.MaxFrame, "oversized snapshot");
+        using (var reader = Wire.Read(bytes))
+        {
+            Check((Message)reader.ReadByte() == Message.Snapshot, "snapshot kind"); var snapshot = Wire.ReadSnapshot(reader); var q = snapshot.Players[0];
+            Check(snapshot.LocalId == p.Id && snapshot.EchoSequence == 17 && q.Position == p.Position && q.Name == p.Name && q.Kills == 7 && q.ClimbTime == p.ClimbTime && q.DodgeDirection == p.DodgeDirection, "roundtrip");
+            Check(reader.BaseStream.Position == reader.BaseStream.Length, "extra data");
+        }
+        Check(!new PlayerInput { X = float.NaN }.IsValid && !new PlayerInput { X = 2 }.IsValid && !new PlayerInput { Buttons = (Buttons)65535 }.IsValid, "input validation");
+        Check(GameSimulation.CleanName("<b>\nName") == "bName", "name escaping");
+    }
+    static void Rewind()
+    {
+        foreach (bool enabled in new[] { false, true })
+        {
+            commands.Clear(); var sim = new GameSimulation(); sim.RewindTicksLimit = enabled ? 6 : 0;
+            var a = Add(sim, Vector3.Zero); var b = Add(sim, new Vector3(0, 0, 1.6f)); Step(sim);
+            b.Position = new Vector3(2.5f, 0, 1.6f); Strike(a);
+            var input = commands[a.Id]; input.ViewTick = 1; commands[a.Id] = input; Step(sim);
+            Check(enabled ? b.Hp < 100 : b.Hp == 100, "rewind did not change hit result");
+            b.Hp = 100; b.Invulnerable = 2; Strike(a); Step(sim); Check(b.Hp == 100, "rewind bypassed protection");
+        }
+    }
+    static void Network()
+    {
+        using (var server = new GameServer(0, 1, true))
+        {
+            var clients = Enumerable.Range(0, 8).Select(i => new GameClient("127.0.0.1", server.Port, "Player " + i)).ToArray();
+            try
+            {
+                Pump(server, clients, 100);
+                Check(clients.All(c => c.Latest != null && c.Error == "" && c.Latest.Players.Length == 8), "eight clients failed: " + string.Join(",", clients.Select(c => c.Error)));
+                Check(clients.Select(c => c.Latest.LocalId).Distinct().Count() == 8, "duplicate ids");
+                var local = clients[0].Latest.LocalId; var before = server.Simulation.Players.Find(p => p.Id == local).Position;
+                for (int i = 1; i <= 40; i++)
+                {
+                    clients[0].Send(new PlayerInput { Sequence = i, X = 1, ViewTick = server.Simulation.Tick }); Pump(server, clients, 1);
+                }
+                Pump(server, clients, 5);
+                Check(server.Simulation.Players.Find(p => p.Id == local).Ack == 40, "input acknowledgement");
+                Check(server.Simulation.Players.Find(p => p.Id == local).Position != before, "network movement");
+                var attacker = server.Simulation.Players.Find(p => p.Id == local);
+                var victim = server.Simulation.Players.Find(p => p.Id == clients[1].Latest.LocalId);
+                attacker.Position = Vector3.Zero; attacker.Invulnerable = 0; attacker.AttackTime = 0; attacker.Stamina = 100;
+                victim.Position = new Vector3(0, 0, 1.5f); victim.Hp = 20; victim.Invulnerable = 0;
+                foreach (var other in server.Simulation.Players.Where(p => p != attacker && p != victim)) other.Position = new Vector3(-30 + other.Id, 0, -30);
+                clients[0].Send(new PlayerInput { Sequence = 41, Buttons = Buttons.Attack, ViewTick = server.Simulation.Tick }); Pump(server, clients, 40);
+                Check(attacker.Kills == 1 && victim.Deaths == 1, "network combat failed");
+                Check(clients.All(c => c.Latest.Players.Any(p => p.Id == local && p.Kills == 1) && c.Latest.Players.Any(p => p.Id == victim.Id && p.Deaths == 1)), "combat result differs between clients");
+                using (var ninth = new GameClient("127.0.0.1", server.Port, "Ninth"))
+                {
+                    Pump(server, clients.Concat(new[] { ninth }).ToArray(), 50);
+                    Check(ninth.Error.Contains("full"), "ninth not rejected: " + ninth.Error);
+                }
+                // Every client receives the same authoritative tick and combat state.
+                foreach (var c in clients) c.Poll();
+                var reference = server.Simulation.Capture();
+                Check(clients.All(c => c.Latest.Players.All(p => reference.Players.Any(q => q.Id == p.Id && q.Kills == p.Kills && q.Deaths == p.Deaths))), "replication mismatch");
+                clients[0].Logout(); Pump(server, clients, 10);
+                Check(!server.Simulation.Players.Find(p => p.Id == local).Connected, "logout not applied");
+                using (var invalid = new TcpClient("127.0.0.1", server.Port))
+                { invalid.GetStream().Write(new byte[] { 255, 255, 255, 127 }, 0, 4); Pump(server, clients, 5); }
+                Check(clients.Skip(1).All(c => c.Error == ""), "bad frame affected other peers");
+            }
+            finally { foreach (var c in clients) c.Dispose(); }
+        }
+    }
+    static void Pump(GameServer server, GameClient[] clients, int count)
+    {
+        for (int i = 0; i < count; i++)
+        { server.Tick(); foreach (var c in clients) c.Poll(); Thread.Sleep(3); }
+    }
+    static void TickBudget()
+    {
+        var sim = new GameSimulation();
+        for (int i = 0; i < 8; i++) Add(sim, new Vector3((i % 4 - 2) * 1.2f, 0, (i / 4) * 1.5f));
+        var samples = new List<double>();
+        for (int tick = 0; tick < 3600; tick++)
+        {
+            foreach (var p in sim.Players) Input(p, tick % 30 == 0 ? Buttons.Attack : Buttons.None, x: tick % 60 < 30 ? .3f : -.3f, z: .2f);
+            var clock = Stopwatch.StartNew(); sim.Step(commands); _ = Wire.Snapshot(sim.Capture()); clock.Stop(); samples.Add(clock.Elapsed.TotalMilliseconds);
+        }
+        samples.Sort(); double p95 = samples[(int)(samples.Count * .95)];
+        Console.WriteLine($"  8 actors / 3600 ticks: mean {samples.Average():F3} ms, p95 {p95:F3} ms; snapshot {Wire.Snapshot(sim.Capture()).Length} bytes");
+        Check(p95 < 1000.0 / Rules.TickRate, "simulation exceeds 30 Hz tick budget");
+    }
+}

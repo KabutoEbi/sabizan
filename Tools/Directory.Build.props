@@ -1,0 +1,6 @@
+<Project>
+  <PropertyGroup>
+    <BaseIntermediateOutputPath>$(MSBuildThisFileDirectory)../Temp/DotNet/$(MSBuildProjectName)/obj/</BaseIntermediateOutputPath>
+    <OutputPath>$(MSBuildThisFileDirectory)../Temp/DotNet/$(MSBuildProjectName)/bin/</OutputPath>
+  </PropertyGroup>
+</Project>

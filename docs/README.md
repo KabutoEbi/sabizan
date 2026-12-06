@@ -27,6 +27,8 @@
 | [11-non-functional-requirements.md](11-non-functional-requirements.md) | 性能、可用性、監視、セキュリティ、テスト |
 | [12-mvp-and-roadmap.md](12-mvp-and-roadmap.md) | MVP範囲、受入目標、対象外、開発工程 |
 | [13-open-issues.md](13-open-issues.md) | 未確定事項の一覧 |
+| [14-mvp-implementation.md](14-mvp-implementation.md) | MVPの起動、操作、実装構成、暫定調整値 |
+| [15-mvp-test-plan.md](15-mvp-test-plan.md) | 自動試験結果と実機受入手順 |
 
 ## 仕様の優先順位
 

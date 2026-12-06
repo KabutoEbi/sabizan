@@ -52,6 +52,8 @@
 ExportedObj/
 .consulo/
 *.csproj
+!Tools/Server/Sabizan.Server.csproj
+!Tools/Tests/Sabizan.Tests.csproj
 *.unityproj
 *.sln
 *.slnx
@@ -112,3 +114,6 @@ InitTestScene*.unity*
 
 # Auto-generated cache in Assets folder
 /[Aa]ssets/[Ss]ceneDependencyCache*
+
+# Unity Performance Test Framework creates these while building a player.
+/Assets/Resources/PerformanceTestRun*.json*
