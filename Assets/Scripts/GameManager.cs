@@ -23,7 +23,15 @@ namespace Sabizan
         readonly Dictionary<int, float> sentAt = new Dictionary<int, float>();
         Snapshot snapshot;
         PlayerState predicted;
-        bool dedicated, paused, showSettings, leaving;
+        bool dedicated, paused, showSettings, leaving, editLobbyServer;
+        PlayerState lastLobbyRecord;
+        Texture2D lobbyBackdrop;
+        GUIStyle lobbyLabelStyle, lobbyActionStyle, lobbyFieldStyle;
+
+        static readonly Color LobbyInk = new Color32(22, 24, 23, 242);
+        static readonly Color LobbyLine = new Color32(105, 102, 94, 255);
+        static readonly Color LobbyGold = new Color32(219, 194, 153, 255);
+        static readonly Color LobbyRed = new Color32(164, 33, 39, 255);
         string host = "127.0.0.1", portText = "7777", playerName = "Ronin", status = "", binding;
         int sequence, serverPort = 7777;
         float accumulator, yaw, pitch = .2f, swing, latency, lastMouseTime, cameraKick;
@@ -215,6 +223,8 @@ namespace Sabizan
         }
         void CloseClient()
         {
+            if (snapshot != null)
+                lastLobbyRecord = snapshot.Players.FirstOrDefault(p => p.Id == snapshot.LocalId) ?? lastLobbyRecord;
             client?.Dispose(); client = null; snapshot = null; predicted = null; unacked.Clear(); sentAt.Clear();
             foreach (var view in views.Values) view.Dispose(); views.Clear();
             paused = false; pending = Buttons.None; SetCursor(false);
@@ -233,6 +243,140 @@ namespace Sabizan
             buttonStyle = new GUIStyle(GUI.skin.button) { font = font, fontSize = 17, fixedHeight = 38 };
             boxStyle = new GUIStyle(GUI.skin.box) { padding = new RectOffset(24, 24, 18, 18) };
         }
+        void DrawLobby(float width, float height, float scale)
+        {
+            if (lobbyLabelStyle == null)
+            {
+                lobbyBackdrop = Resources.Load<Texture2D>("LobbyBackdrop");
+                lobbyLabelStyle = new GUIStyle(textStyle) { wordWrap = false, clipping = TextClipping.Clip };
+                lobbyActionStyle = new GUIStyle(GUIStyle.none);
+                lobbyFieldStyle = new GUIStyle(GUI.skin.textField) { font = font, fontSize = 17 };
+                lobbyFieldStyle.normal.textColor = Color.white;
+            }
+
+            FillLobbyRect(new Rect(0, 0, width, height), new Color32(19, 20, 19, 255));
+            var oldMatrix = GUI.matrix;
+            GUI.matrix = Matrix4x4.TRS(new Vector3((width - 1280) * scale / 2, (height - 720) * scale / 2, 0),
+                Quaternion.identity, new Vector3(scale, scale, 1));
+            if (lobbyBackdrop != null) GUI.DrawTexture(new Rect(0, 0, 1280, 720), lobbyBackdrop);
+            FillLobbyRect(new Rect(0, 0, 1280, 90), LobbyInk);
+            LobbyLabel(new Rect(26, 12, 190, 23), "Slay the Rust", 17, Color.white, face: FontStyle.BoldAndItalic);
+            LobbyLabel(new Rect(26, 35, 140, 45), "錆斬", 33, Color.white, face: FontStyle.Bold);
+            FillLobbyRect(new Rect(222, 0, 135, 90), LobbyRed);
+            FillLobbyRect(new Rect(222, 84, 135, 6), new Color32(224, 64, 64, 255));
+            LobbyLabel(new Rect(222, 16, 135, 30), "プレイ", 21, Color.white, TextAnchor.MiddleCenter, FontStyle.Bold);
+            LobbyLabel(new Rect(222, 46, 135, 24), "PLAY", 12, LobbyGold, TextAnchor.MiddleCenter);
+
+            LobbyPanel(new Rect(522, 184, 236, 52));
+            LobbyLabel(new Rect(529, 184, 222, 52), GameSimulation.CleanName(playerName), 19, Color.white, TextAnchor.MiddleCenter, FontStyle.Bold);
+            DrawLobbyRecord();
+
+            if (showSettings)
+            {
+                LobbyPanel(new Rect(24, 102, 560, 594));
+                GUILayout.BeginArea(new Rect(24, 102, 560, 594), boxStyle);
+                GUILayout.Label("設定 / SETTINGS", titleStyle);
+                SettingsPanel();
+                GUILayout.EndArea();
+            }
+            else
+            {
+                bool connecting = client != null;
+                GUI.enabled = !connecting;
+                if (editLobbyServer) DrawLobbyServerEditor();
+                LobbyPanel(new Rect(32, 444, 352, 122));
+                LobbyLabel(new Rect(50, 452, 315, 24), "SELECT SERVER", 13, LobbyGold);
+                LobbyLabel(new Rect(50, 477, 315, 31), "専用サーバー", 22, Color.white, face: FontStyle.Bold);
+                LobbyLabel(new Rect(50, 508, 315, 25), host + ":" + portText, 17, Color.white);
+                if (LobbyAction(new Rect(47, 536, 164, 24), editLobbyServer ? "接続先を閉じる" : "接続先を変更", 14))
+                    editLobbyServer = !editLobbyServer;
+                if (LobbyAction(new Rect(219, 536, 150, 24), "ローカルテスト", 14)) Connect(true);
+                GUI.enabled = true;
+
+                if (LobbyAction(new Rect(32, 576, 352, 60), connecting ? "接続をキャンセル" : "出陣 / PLAY", 24, true))
+                {
+                    if (connecting) { CloseClient(); status = ""; }
+                    else Connect(false);
+                }
+                if (status.Length > 0)
+                {
+                    LobbyPanel(new Rect(32, 643, 480, 61));
+                    GUI.Label(new Rect(44, 649, 456, 49), status, smallStyle);
+                }
+
+                GUI.enabled = client == null;
+                if (LobbyAction(new Rect(1058, 598, 88, 57), "設定", 18)) showSettings = true;
+                GUI.enabled = true;
+                if (LobbyAction(new Rect(1158, 598, 88, 57), "終了", 18)) Application.Quit();
+            }
+
+            LobbyLabel(new Rect(540, 680, 200, 26), "Ver. " + Application.version, 13, LobbyGold, TextAnchor.MiddleCenter);
+            GUI.matrix = oldMatrix;
+        }
+
+        void DrawLobbyServerEditor()
+        {
+            LobbyPanel(new Rect(32, 234, 352, 202));
+            LobbyLabel(new Rect(50, 243, 316, 24), "表示名", 14, LobbyGold);
+            playerName = GUI.TextField(new Rect(50, 269, 316, 29), playerName, 20, lobbyFieldStyle);
+            LobbyLabel(new Rect(50, 307, 316, 24), "サーバーアドレス", 14, LobbyGold);
+            host = GUI.TextField(new Rect(50, 332, 316, 29), host, 128, lobbyFieldStyle);
+            LobbyLabel(new Rect(50, 369, 316, 24), "TCP ポート", 14, LobbyGold);
+            portText = GUI.TextField(new Rect(50, 394, 112, 29), portText, 5, lobbyFieldStyle);
+        }
+
+        void DrawLobbyRecord()
+        {
+            LobbyPanel(new Rect(976, 120, 272, 166));
+            LobbyLabel(new Rect(994, 132, 236, 24), "前回の戦績 / YOUR RECORD", 14, LobbyGold);
+            FillLobbyRect(new Rect(994, 163, 236, 1), LobbyLine);
+            LobbyLabel(new Rect(994, 172, 120, 26), "キル", 17, Color.white);
+            LobbyLabel(new Rect(994, 208, 120, 26), "デス", 17, Color.white);
+            LobbyLabel(new Rect(994, 244, 120, 26), "K/D", 17, Color.white);
+            LobbyLabel(new Rect(1120, 172, 110, 26), lastLobbyRecord?.Kills.ToString() ?? "—", 23, Color.white, TextAnchor.MiddleRight);
+            LobbyLabel(new Rect(1120, 208, 110, 26), lastLobbyRecord?.Deaths.ToString() ?? "—", 23, Color.white, TextAnchor.MiddleRight);
+            string ratio = lastLobbyRecord != null && lastLobbyRecord.Deaths > 0
+                ? ((float)lastLobbyRecord.Kills / lastLobbyRecord.Deaths).ToString("0.00")
+                : "—";
+            LobbyLabel(new Rect(1120, 244, 110, 26), ratio, 23, Color.white, TextAnchor.MiddleRight);
+        }
+
+        bool LobbyAction(Rect rect, string label, int size, bool primary = false)
+        {
+            bool hover = GUI.enabled && rect.Contains(Event.current.mousePosition);
+            Color background = primary ? LobbyRed : LobbyInk;
+            FillLobbyRect(rect, primary ? new Color32(224, 64, 64, 255) : LobbyLine);
+            FillLobbyRect(new Rect(rect.x + 1, rect.y + 1, rect.width - 2, rect.height - 2),
+                hover ? Color.Lerp(background, Color.white, .14f) : background);
+            bool pressed = GUI.Button(rect, GUIContent.none, lobbyActionStyle);
+            LobbyLabel(rect, label, size, GUI.enabled ? Color.white : LobbyLine, TextAnchor.MiddleCenter, FontStyle.Bold);
+            return pressed;
+        }
+
+        void LobbyLabel(Rect rect, string label, int size, Color color, TextAnchor alignment = TextAnchor.MiddleLeft,
+            FontStyle face = FontStyle.Normal)
+        {
+            lobbyLabelStyle.fontSize = size;
+            lobbyLabelStyle.fontStyle = face;
+            lobbyLabelStyle.alignment = alignment;
+            lobbyLabelStyle.normal.textColor = color;
+            GUI.Label(rect, label, lobbyLabelStyle);
+        }
+
+        static void LobbyPanel(Rect rect)
+        {
+            FillLobbyRect(rect, LobbyLine);
+            FillLobbyRect(new Rect(rect.x + 1, rect.y + 1, rect.width - 2, rect.height - 2), LobbyInk);
+        }
+
+        static void FillLobbyRect(Rect rect, Color color)
+        {
+            var oldColor = GUI.color;
+            GUI.color = color;
+            GUI.DrawTexture(rect, Texture2D.whiteTexture);
+            GUI.color = oldColor;
+        }
+
         void OnGUI()
         {
             if (dedicated) return;
@@ -242,27 +386,7 @@ namespace Sabizan
             float width = Screen.width / scale, height = Screen.height / scale;
             if (snapshot == null)
             {
-                GUILayout.BeginArea(new Rect(60, 48, 510, height - 75), boxStyle);
-                GUILayout.Label("SABIZAN", titleStyle);
-                GUILayout.Label("ONLINE SWORDPLAY  /  MVP", smallStyle);
-                GUILayout.Space(24);
-                if (showSettings) SettingsPanel();
-                else
-                {
-                    GUILayout.Label("Name", smallStyle); playerName = GUILayout.TextField(playerName, 20, GUILayout.Height(30));
-                    GUILayout.Label("Dedicated server address", smallStyle); host = GUILayout.TextField(host, 128, GUILayout.Height(30));
-                    GUILayout.Label("TCP port", smallStyle); portText = GUILayout.TextField(portText, 5, GUILayout.Height(30));
-                    GUILayout.Space(12);
-                    GUI.enabled = client == null;
-                    if (GUILayout.Button("JOIN SERVER", buttonStyle)) Connect(false);
-                    if (GUILayout.Button("LOCAL TEST  /  START & JOIN", buttonStyle)) Connect(true);
-                    GUI.enabled = true;
-                    if (client != null && GUILayout.Button("Cancel", buttonStyle)) { CloseClient(); status = ""; }
-                    if (GUILayout.Button("Settings & controls", buttonStyle)) showSettings = true;
-                    GUILayout.Space(12); GUILayout.Label(status, smallStyle);
-                    GUILayout.Label("Dedicated server: --server --port 7777\nLocal test is loopback only. Open another client to fight.", smallStyle);
-                }
-                GUILayout.EndArea();
+                DrawLobby(width, height, scale);
                 return;
             }
             var me = snapshot.Players.FirstOrDefault(p => p.Id == snapshot.LocalId);
