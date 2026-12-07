@@ -12,12 +12,34 @@ internal static class Program
 {
     static int passed, failed;
     static readonly Dictionary<int, PlayerInput> commands = new Dictionary<int, PlayerInput>();
-    static void Main()
+    static void Main(string[] args)
+    {
+        int soakSeconds = 0;
+        if ((args.Length == 3 || args.Length == 5) && args[0] == "--server" &&
+            int.TryParse(args[2], out int port) && port >= 1 && port <= 65535 &&
+            (args.Length == 3 || (args[3] == "--soak-seconds" && int.TryParse(args[4], out soakSeconds) && soakSeconds > 0)))
+        {
+            Test("dedicated server: eight clients, input replication and capacity", () => ServerSmoke(args[1], port, soakSeconds));
+        }
+        else if (args.Length != 0)
+        {
+            Console.Error.WriteLine("Usage: Sabizan.Tests [--server <host> <port> [--soak-seconds <seconds>]]");
+            Environment.ExitCode = 1;
+            return;
+        }
+        else RunLocalTests();
+        Console.WriteLine($"{passed} passed, {failed} failed");
+        Environment.ExitCode = failed == 0 ? 0 : 1;
+    }
+
+    static void RunLocalTests()
     {
         Test("movement, sprint stamina, crouch, jump and no fall damage", Movement);
         Test("wall collision, step, roof climbing and non-climbable walls", Terrain);
         Test("player collision remains active during spawn protection", PlayerCollision);
         Test("protection blocks attacks and damage, dodge has no immunity", Protection);
+        Test("step and roll use movement direction and spend stamina", Dodge);
+        Test("attack input draws the sword and preserves the swing direction", AttackDirection);
         Test("one swing hits multiple people only once", MultiHit);
         Test("body multipliers and lethal neck contact", BodyParts);
         Test("guard, deflect and attacking blade collisions", Guards);
@@ -30,9 +52,8 @@ internal static class Program
         Test("bounded pose rewind compensates latency without bypassing protection", Rewind);
         Test("protocol roundtrip and invalid input validation", Protocol);
         Test("real TCP: eight clients, full rejection, replication and disconnect", Network);
+        Test("real TCP: logout and connection loss reserve slots until bodies expire", NetworkRejoin);
         Test("eight-player simulation tick budget", TickBudget);
-        Console.WriteLine($"{passed} passed, {failed} failed");
-        Environment.ExitCode = failed == 0 ? 0 : 1;
     }
     static void Test(string name, Action test)
     {
@@ -58,6 +79,8 @@ internal static class Program
     {
         var sim = new GameSimulation(); var p = Add(sim, Vector3.Zero);
         Input(p, z: 1); Step(sim, 30); float run = p.Position.Z; Check(run > 4 && run < 5, "run speed");
+        p.Position = Vector3.Zero; Input(p, Buttons.Walk, z: 1); Step(sim, 30);
+        Check(p.Position.Z > 1.9f && p.Position.Z < 2.1f, "walk speed");
         p.Position = Vector3.Zero; Input(p, Buttons.Sprint, z: 1); Step(sim, 30);
         Check(p.Position.Z > run + 2 && p.Stamina < 90, "sprint cost");
         Input(p, Buttons.Crouch, z: 1); Step(sim); Check(p.Crouched, "crouch");
@@ -98,6 +121,45 @@ internal static class Program
         b.Hp = c.Hp = 20; a.AttackTime = 0; Input(a, Buttons.Attack); Step(sim); Input(a); Step(sim, 24);
         Check(a.Kills == 2 && a.Streak == 2 && b.Deaths == 1 && c.Deaths == 1, "multi kill statistics");
     }
+    static void Dodge()
+    {
+        var sim = new GameSimulation();
+        var step = Add(sim, new Vector3(-3, 0, 0));
+        var roll = Add(sim, new Vector3(3, 0, 0));
+        Input(step, Buttons.Step, x: 1);
+        Input(roll, Buttons.Roll);
+        Step(sim);
+        Check(step.DodgeTime > 0 && !step.Rolling && step.Position.X > -3 &&
+            step.Stamina == Rules.MaxStamina - Rules.StepCost, "step did not follow move input or spend stamina");
+        Check(roll.DodgeTime > step.DodgeTime && roll.Rolling && roll.Position.Z < 0 &&
+            roll.Stamina == Rules.MaxStamina - Rules.RollCost, "neutral roll did not move backward or spend stamina");
+    }
+    static void AttackDirection()
+    {
+        foreach (float angle in new[] { 0f, MathF.PI / 4, MathF.PI / 2 })
+        {
+            commands.Clear();
+            var sim = new GameSimulation();
+            var player = Add(sim, Vector3.Zero);
+            commands[player.Id] = new PlayerInput { Sequence = 1, Buttons = Buttons.Attack, Swing = angle };
+            Step(sim);
+            Check(player.Drawn && player.Attacking && player.Swing == angle, "draw attack did not capture swing");
+            commands[player.Id] = new PlayerInput { Sequence = 2, Swing = angle + MathF.PI / 2 };
+            Step(sim);
+            Check(player.Swing == angle, "later input changed the active swing");
+
+            GameSimulation.Blade(player, Rules.Recovery + Rules.Active, out _, out var firstTip);
+            GameSimulation.Blade(player, Rules.Recovery, out _, out var lastTip);
+            var expected = new Vector3(MathF.Cos(angle), MathF.Sin(angle), 0);
+            Check(Vector3.Dot(Vector3.Normalize(lastTip - firstTip), expected) > .999f, "blade moved outside the input plane");
+
+            Input(player);
+            Step(sim, Rules.TickRate);
+            Input(player, Buttons.Sheathe);
+            Step(sim);
+            Check(!player.Drawn && !player.Attacking, "sheathe after attack failed");
+        }
+    }
     static void BodyParts()
     {
         var sim = new GameSimulation(); var a = Add(sim, Vector3.Zero); var b = Add(sim, new Vector3(0, 0, 1.6f));
@@ -115,6 +177,15 @@ internal static class Program
         commands.Clear(); var clash = new GameSimulation(); var c = Add(clash, Vector3.Zero); var d = Add(clash, new Vector3(0, 0, 1.4f));
         d.Yaw = (float)Math.PI; Strike(c); Strike(d); Step(clash);
         Check(c.Hp == 100 && d.Hp == 100 && c.Effect == 2 && d.Effect == 2, "blade clash");
+        commands.Clear();
+        var rear = new GameSimulation();
+        var attacker = Add(rear, Vector3.Zero);
+        var defender = Add(rear, new Vector3(0, 0, 1.4f));
+        defender.Drawn = true;
+        Strike(attacker);
+        Input(defender, Buttons.Guard | Buttons.Deflect);
+        Step(rear);
+        Check(defender.Hp < Rules.MaxHp, "guard blocked an attack from behind");
     }
     static void Trade()
     {
@@ -156,7 +227,10 @@ internal static class Program
         var sim = new GameSimulation(); var a = Add(sim, Vector3.Zero); var b = Add(sim, new Vector3(0, 0, 1.5f)); b.Hp = 20; b.Streak = 3;
         sim.Disconnect(b.Id); Check(!b.Connected && b.Streak == 0, "logout state"); Strike(a); Step(sim);
         Check(b.Dead && b.Deaths == 1 && a.Kills == 1, "logout body is not vulnerable");
-        Step(sim, 298); Check(sim.Players.Contains(b), "early ghost removal"); Step(sim, 2); Check(!sim.Players.Contains(b), "late ghost removal");
+        Step(sim, Rules.TickRate * (int)Rules.LogoutDelay - 2);
+        Check(sim.Players.Contains(b), "early ghost removal");
+        Step(sim);
+        Check(!sim.Players.Contains(b), "body still present after ten seconds");
     }
     static void Prediction()
     {
@@ -191,6 +265,23 @@ internal static class Program
             var input = commands[a.Id]; input.ViewTick = 1; commands[a.Id] = input; Step(sim);
             Check(enabled ? b.Hp < 100 : b.Hp == 100, "rewind did not change hit result");
             b.Hp = 100; b.Invulnerable = 2; Strike(a); Step(sim); Check(b.Hp == 100, "rewind bypassed protection");
+        }
+        foreach (int age in new[] { 2, 4, Rules.MaxRewindTicks, Rules.MaxRewindTicks + 1 })
+        {
+            commands.Clear();
+            var sim = new GameSimulation();
+            var attacker = Add(sim, Vector3.Zero);
+            var victim = Add(sim, new Vector3(0, 0, 1.6f));
+            Step(sim);
+            int viewTick = sim.Tick;
+            victim.Position = new Vector3(2.5f, 0, 1.6f);
+            Step(sim, age - 1);
+            Strike(attacker);
+            var input = commands[attacker.Id];
+            input.ViewTick = viewTick;
+            commands[attacker.Id] = input;
+            Step(sim);
+            Check((victim.Hp < Rules.MaxHp) == (age <= Rules.MaxRewindTicks), $"unexpected rewind result at {age} ticks");
         }
     }
     static void Network()
@@ -241,6 +332,127 @@ internal static class Program
     {
         for (int i = 0; i < count; i++)
         { server.Tick(); foreach (var c in clients) c.Poll(); Thread.Sleep(3); }
+    }
+    static void NetworkRejoin()
+    {
+        using var server = new GameServer(0, 1, true);
+        var clients = Enumerable.Range(0, Rules.MaxPlayers)
+            .Select(i => new GameClient("127.0.0.1", server.Port, "Player " + i)).ToArray();
+        try
+        {
+            Pump(server, clients, 100);
+            Check(clients.All(c => c.Latest?.Players.Length == Rules.MaxPlayers), "initial lobby did not fill");
+            int logoutId = clients[0].Latest.LocalId;
+            int lostId = clients[1].Latest.LocalId;
+            var remaining = clients.Skip(2).ToArray();
+            clients[0].Logout();
+            clients[1].Dispose();
+            Pump(server, remaining, 30);
+            var departing = server.Simulation.Players.Where(p => p.Id == logoutId || p.Id == lostId).ToArray();
+            Check(departing.Length == 2 && departing.All(p => !p.Connected), "both disconnect paths must leave bodies");
+            Check(remaining.All(c => c.Latest.Players.Count(p => (p.Id == logoutId || p.Id == lostId) && !p.Connected) == 2),
+                "disconnect state did not reach all remaining clients");
+
+            using (var waiting = new GameClient("127.0.0.1", server.Port, "Waiting"))
+            {
+                Pump(server, remaining.Append(waiting).ToArray(), 50);
+                Check(waiting.Error.Contains("full"), "reserved slots were reused early");
+            }
+            Pump(server, remaining, Rules.TickRate * (int)Rules.LogoutDelay);
+            Check(remaining.All(c => c.Latest.Players.Length == remaining.Length), "expired bodies are still replicated");
+
+            using var replacement = new GameClient("127.0.0.1", server.Port, "Replacement");
+            Pump(server, remaining.Append(replacement).ToArray(), 50);
+            Check(replacement.Error == "" && replacement.Latest?.Players.Length == remaining.Length + 1,
+                "late join after expiry failed");
+            int replacementId = replacement.Latest.LocalId;
+            Check(replacementId != logoutId && replacementId != lostId &&
+                remaining.All(c => c.Latest.Players.Any(p => p.Id == replacementId && p.Connected)),
+                "late join did not reach all remaining clients");
+        }
+        finally { foreach (var client in clients) client.Dispose(); }
+    }
+    static void ServerSmoke(string host, int port, int soakSeconds)
+    {
+        var clients = new List<GameClient>();
+        try
+        {
+            for (int i = 0; i < Rules.MaxPlayers; i++)
+                clients.Add(new GameClient(host, port, "Acceptance " + i));
+            PollUntil(clients, () =>
+            {
+                Check(clients.All(c => c.Error == ""), string.Join(", ", clients.Select(c => c.Error)));
+                return clients.All(c => c.Latest?.Players.Length == Rules.MaxPlayers);
+            }, "eight clients did not receive a full snapshot");
+            var ids = clients.Select(c => c.Latest.LocalId).ToHashSet();
+            Check(ids.Count == Rules.MaxPlayers && clients.All(c => ids.SetEquals(c.Latest.Players.Select(p => p.Id))),
+                "clients disagree on the roster");
+
+            var moving = clients[0];
+            int id = moving.Latest.LocalId;
+            var initial = moving.Latest.Players.Single(p => p.Id == id).Position;
+            for (int sequence = 1; sequence <= 12; sequence++)
+            {
+                // Jumping and alternating directions allow movement from spawns next to walls.
+                moving.Send(new PlayerInput { Sequence = sequence, X = sequence <= 6 ? 1 : -1,
+                    Buttons = sequence == 1 ? Buttons.Jump : Buttons.None, ViewTick = moving.Latest.Tick });
+                PollUntil(clients, () => moving.Latest.EchoSequence >= sequence, "server did not acknowledge input");
+                if (clients.All(c => c.Latest.Players.Any(p => p.Id == id && p.Ack >= sequence && p.Position != initial)))
+                    break;
+            }
+            PollUntil(clients, () => clients.All(c => c.Latest.Players.Any(p => p.Id == id && p.Ack > 0 && p.Position != initial)),
+                "movement did not reach all clients");
+
+            using (var extra = new GameClient(host, port, "Acceptance Extra"))
+            {
+                PollUntil(clients.Append(extra), () => extra.Error.Length > 0, "ninth client was not rejected");
+                Check(extra.Error.Contains("full") && clients.All(c => c.Error == ""), "unexpected connection result: " + extra.Error);
+            }
+            Console.WriteLine($"  {host}:{port}: {ids.Count} clients, common roster and movement, ninth rejected");
+            if (soakSeconds > 0) RunSoak(clients, soakSeconds);
+        }
+        finally { foreach (var client in clients) client.Dispose(); }
+    }
+    static void RunSoak(List<GameClient> clients, int seconds)
+    {
+        var clock = Stopwatch.StartNew();
+        int firstSequence = clients.Max(c => c.Latest.EchoSequence) + 1;
+        int sequence = firstSequence;
+        while (clock.Elapsed.TotalSeconds < seconds)
+        {
+            double next = clock.Elapsed.TotalSeconds + .1;
+            for (int i = 0; i < clients.Count; i++)
+            {
+                var client = clients[i];
+                client.Send(new PlayerInput
+                {
+                    Sequence = sequence,
+                    ViewTick = client.Latest.Tick,
+                    X = (sequence / 10 + i) % 2 == 0 ? 1 : -1,
+                    Z = (sequence / 20 + i) % 2 == 0 ? 1 : -1,
+                    Buttons = sequence % 10 == 0 ? Buttons.Attack : Buttons.None
+                });
+            }
+            PollUntil(clients, () =>
+            {
+                Check(clients.All(c => c.Error == "" && c.Latest.Players.Length == Rules.MaxPlayers),
+                    "player dropped during sustained traffic");
+                return clock.Elapsed.TotalSeconds >= next && clients.All(c => c.Latest.EchoSequence >= sequence);
+            }, "input acknowledgement stalled during sustained traffic");
+            sequence++;
+        }
+        Console.WriteLine($"  sustained traffic: {seconds}s, {sequence - firstSequence} acknowledged inputs per client");
+    }
+    static void PollUntil(IEnumerable<GameClient> clients, Func<bool> condition, string failure)
+    {
+        var clock = Stopwatch.StartNew();
+        while (clock.Elapsed.TotalSeconds < 5)
+        {
+            foreach (var client in clients) client.Poll();
+            if (condition()) return;
+            Thread.Sleep(5);
+        }
+        throw new TimeoutException(failure);
     }
     static void TickBudget()
     {
