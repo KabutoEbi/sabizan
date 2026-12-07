@@ -117,3 +117,9 @@ InitTestScene*.unity*
 
 # Unity Performance Test Framework creates these while building a player.
 /Assets/Resources/PerformanceTestRun*.json*
+
+# Locally imported Unity Asset Store clip and its Unity metadata.
+/Assets/Resources/FreeSwordAnimation.meta
+/Assets/Resources/FreeSwordAnimation/
+/Assets/EEJANAI_Team.meta
+/Assets/EEJANAI_Team/

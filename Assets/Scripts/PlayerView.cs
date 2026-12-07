@@ -13,6 +13,8 @@ namespace Sabizan
         readonly ParticleSystem particles;
         readonly AudioSource audio;
         readonly AudioClip hitSound, clashSound, deathSound;
+        readonly Ual2Character character;
+        readonly Renderer[] placeholderBody;
         int lastEvent = -1;
         Vector3 lastPosition;
         float gait;
@@ -32,6 +34,10 @@ namespace Sabizan
             rightLeg = Part("Right leg", PrimitiveType.Cube, new Vector3(.17f, .35f, 0), new Vector3(.25f, .7f, .3f), cloth);
             leftArm = Part("Left sleeve", PrimitiveType.Capsule, new Vector3(-.38f, 1.1f, 0), new Vector3(.23f, .3f, .25f), cloth);
             rightArm = Part("Right sleeve", PrimitiveType.Capsule, new Vector3(.38f, 1.1f, 0), new Vector3(.23f, .3f, .25f), cloth);
+            placeholderBody = new[] { bodyRenderer, head.GetComponent<Renderer>(), hair.GetComponent<Renderer>(),
+                leftLeg.GetComponent<Renderer>(), rightLeg.GetComponent<Renderer>(),
+                leftArm.GetComponent<Renderer>(), rightArm.GetComponent<Renderer>() };
+            character = Ual2Character.Create(Root.transform);
             blade = Part("Uchigatana", PrimitiveType.Cube, Vector3.zero, new Vector3(.035f, .07f, 1.45f), steel);
             handle = Part("Hilt", PrimitiveType.Cube, Vector3.zero, new Vector3(.06f, .08f, .3f), wood);
             sheath = Part("Saya", PrimitiveType.Cube, new Vector3(-.3f, .75f, -.35f), new Vector3(.08f, .1f, 1.25f), wood);
@@ -80,7 +86,10 @@ namespace Sabizan
             body.localPosition = new Vector3(0, height, 0); head.localPosition = new Vector3(0, p.Crouched ? 1.07f : 1.65f, 0);
             hair.localPosition = head.localPosition + new Vector3(0, .12f, -.03f);
             bodyRenderer.sharedMaterial = p.Invulnerable > 0 ? glow : cloth;
-            foreach (var renderer in Root.GetComponentsInChildren<MeshRenderer>()) renderer.enabled = !p.Dead;
+            foreach (var renderer in placeholderBody) renderer.enabled = character == null && !p.Dead;
+            sheath.GetComponent<Renderer>().enabled = !p.Dead;
+            wakizashi.GetComponent<Renderer>().enabled = !p.Dead;
+            character?.Update(p, bodyRenderer.sharedMaterial, dt);
             bool seppuku = p.Dead && p.Effect == 5 && p.RespawnTime > Rules.RespawnDelay - .6f;
             if (seppuku)
             {
@@ -114,6 +123,7 @@ namespace Sabizan
         }
         public void Dispose()
         {
+            character?.Dispose();
             Object.Destroy(Root);
             foreach (var asset in new Object[] { cloth, skin, steel, wood, glow, hitSound, clashSound, deathSound }) Object.Destroy(asset);
         }
