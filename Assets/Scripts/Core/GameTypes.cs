@@ -7,7 +7,7 @@ namespace Sabizan.Core
     {
         public const int Protocol = 1, MaxPlayers = 8, TickRate = 30;
         public const float Dt = 1f / TickRate, MaxHp = 100, MaxStamina = 100;
-        public const float RespawnDelay = 5, Protection = 5, LogoutDelay = 30;
+        public const float RespawnDelay = 5, Protection = 5, LogoutDelay = 10;
         public const float MealTime = 10, MealCooldown = 15, CombatTimeout = 8;
         public const float Radius = .35f, Height = 1.8f, CrouchHeight = 1.15f;
         public const float Windup = .18f, Active = .3f, Recovery = .32f;

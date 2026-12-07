@@ -227,7 +227,7 @@ namespace Sabizan
         {
             leaving = true; client?.Logout(); SetCursor(false);
             yield return new WaitForSecondsRealtime(.15f);
-            CloseClient(); status = "Logged out. Character remains for 30 seconds."; leaving = false;
+            CloseClient(); status = $"Logged out. Character remains for {Rules.LogoutDelay} seconds."; leaving = false;
         }
         void CloseClient()
         {

@@ -25,7 +25,7 @@ internal static class Program
         Test("simultaneous attackers share kill credit", SharedKill);
         Test("death, random respawn, healing and streak reset", Respawn);
         Test("inn locks movement and combat, heals and ejects after 10 seconds", Inn);
-        Test("disconnect leaves a vulnerable body for 30 seconds", Logout);
+        Test("disconnect leaves a vulnerable body for 10 seconds", Logout);
         Test("client prediction replays the same movement", Prediction);
         Test("bounded pose rewind compensates latency without bypassing protection", Rewind);
         Test("protocol roundtrip and invalid input validation", Protocol);
@@ -156,7 +156,7 @@ internal static class Program
         var sim = new GameSimulation(); var a = Add(sim, Vector3.Zero); var b = Add(sim, new Vector3(0, 0, 1.5f)); b.Hp = 20; b.Streak = 3;
         sim.Disconnect(b.Id); Check(!b.Connected && b.Streak == 0, "logout state"); Strike(a); Step(sim);
         Check(b.Dead && b.Deaths == 1 && a.Kills == 1, "logout body is not vulnerable");
-        Step(sim, 897); Check(sim.Players.Contains(b), "early ghost removal"); Step(sim, 5); Check(!sim.Players.Contains(b), "late ghost removal");
+        Step(sim, 298); Check(sim.Players.Contains(b), "early ghost removal"); Step(sim, 2); Check(!sim.Players.Contains(b), "late ghost removal");
     }
     static void Prediction()
     {
