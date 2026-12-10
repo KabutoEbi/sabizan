@@ -12,39 +12,79 @@ namespace Sabizan.Core
         public int RewindTicksLimit = Rules.MaxRewindTicks;
         readonly Random random;
         readonly Dictionary<int, HashSet<int>> struck = new Dictionary<int, HashSet<int>>();
+        readonly Dictionary<string, PlayerState> sessions = new Dictionary<string, PlayerState>();
         readonly Queue<Snapshot> history = new Queue<Snapshot>();
         int nextId = 1;
         public GameSimulation(int seed = 1) { random = new Random(seed); }
 
-        public PlayerState Join(string name)
+        public PlayerState Join(string name, string sessionId = null)
         {
+            sessionId = CleanSessionId(sessionId);
+            if (sessionId.Length > 0 && sessions.TryGetValue(sessionId, out var returning))
+            {
+                if (returning.Connected) return null;
+                if (!Players.Contains(returning))
+                {
+                    if (Players.Count >= Rules.MaxPlayers) return null;
+                    Players.Add(returning);
+                }
+                returning.Connected = true;
+                if (returning.Dead) Spawn(returning, true);
+                else RestoreLogout(returning);
+                returning.Name = CleanName(name);
+                return returning;
+            }
             if (Players.Count >= Rules.MaxPlayers) return null;
-            var p = new PlayerState { Id = nextId++, Name = CleanName(name) };
-            Players.Add(p); Spawn(p); return p;
+            var p = new PlayerState { Id = nextId++, Name = CleanName(name), SessionId = sessionId };
+            if (sessionId.Length > 0) sessions[sessionId] = p;
+            Players.Add(p); Spawn(p, false); return p;
         }
         public static string CleanName(string name)
         {
             string clean = new string((name ?? "").Where(c => !char.IsControl(c) && c != '<' && c != '>').Take(20).ToArray()).Trim();
             return clean.Length == 0 ? "Ronin" : clean;
         }
+        public static string CleanSessionId(string sessionId)
+        {
+            string clean = new string((sessionId ?? "").Where(c => char.IsLetterOrDigit(c) || c == '-' || c == '_').Take(64).ToArray());
+            return clean.Length >= 16 ? clean : "";
+        }
         public void Disconnect(int id)
         {
             var p = Players.Find(x => x.Id == id);
             if (p == null || !p.Connected) return;
-            p.Connected = false; p.LogoutTime = Rules.LogoutDelay; p.Streak = 0;
+            p.Connected = false; p.LogoutPosition = p.Position; p.LogoutTime = Rules.LogoutDelay; p.Streak = 0;
             p.Guarding = p.Deflecting = false;
+            if (p.Dead) RemoveFromWorld(p);
         }
-        void Spawn(PlayerState p)
+        void RestoreLogout(PlayerState p)
         {
-            var candidates = WorldMap.Spawns.Where(v => Vector3.DistanceSquared(v, p.Position) > 9 &&
+            p.Position = p.LogoutPosition;
+            ResetActor(p);
+        }
+        void Spawn(PlayerState p, bool avoidPrevious)
+        {
+            var candidates = WorldMap.Spawns.Where(v => (!avoidPrevious || Vector3.DistanceSquared(v, p.Position) > 9) &&
                 Players.All(other => other == p || other.Dead || Vector3.DistanceSquared(v, other.Position) > 1)).ToArray();
-            if (candidates.Length == 0) candidates = WorldMap.Spawns.Where(v => Vector3.DistanceSquared(v, p.Position) > 9).ToArray();
+            if (candidates.Length == 0)
+                candidates = WorldMap.Spawns.Where(v => !avoidPrevious || Vector3.DistanceSquared(v, p.Position) > 9).ToArray();
+            if (candidates.Length == 0) candidates = WorldMap.Spawns;
             p.Position = candidates[random.Next(candidates.Length)];
+            ResetActor(p);
+        }
+        void ResetActor(PlayerState p)
+        {
             p.Hp = Rules.MaxHp; p.Stamina = Rules.MaxStamina; p.Velocity = Vector3.Zero;
-            p.Invulnerable = Rules.Protection; p.RespawnTime = p.AttackTime = p.DodgeTime = p.Stun = p.MealTime = p.ClimbTime = 0;
-            p.MealCooldown = p.CombatTime = 0; p.Drawn = p.Guarding = p.Deflecting = p.Crouched = false;
+            p.AttackTime = p.DodgeTime = p.Stun = p.MealTime = p.ClimbTime = 0;
+            p.MealCooldown = p.CombatTime = p.LogoutTime = 0; p.Ack = 0;
+            p.DodgeDirection = Vector3.Zero; p.Effect = 0;
+            p.Drawn = p.Guarding = p.Deflecting = p.Crouched = p.Rolling = false;
             p.Grounded = true;
             struck.Remove(p.Id);
+        }
+        void RemoveFromWorld(PlayerState p)
+        {
+            Players.Remove(p); struck.Remove(p.Id); attackVersions.Remove(p.Id);
         }
 
         public void Step(IReadOnlyDictionary<int, PlayerInput> inputs)
@@ -54,18 +94,17 @@ namespace Sabizan.Core
             {
                 if (!p.Connected)
                 {
+                    if (p.Dead) { RemoveFromWorld(p); continue; }
                     p.LogoutTime -= Rules.Dt;
-                    if (p.LogoutTime <= 0) { Players.Remove(p); struck.Remove(p.Id); attackVersions.Remove(p.Id); continue; }
+                    if (p.LogoutTime <= 0) { RemoveFromWorld(p); continue; }
                 }
                 var input = inputs.TryGetValue(p.Id, out var value) && value.IsValid && p.Connected ? value : new PlayerInput { Yaw = p.Yaw, Pitch = p.Pitch, Swing = p.Swing };
                 if (p.Dead)
                 {
-                    p.RespawnTime -= Rules.Dt;
-                    if (p.RespawnTime <= 0 && p.Connected) Spawn(p);
                     p.Ack = Math.Max(p.Ack, input.Sequence);
                     continue;
                 }
-                if (input.Has(Buttons.Respawn)) { Die(p); p.Signal(5); p.Ack = Math.Max(p.Ack, input.Sequence); continue; }
+                if (input.Has(Buttons.Die)) { Die(p); p.Signal(5); p.Ack = Math.Max(p.Ack, input.Sequence); continue; }
                 MoveActor(p, input);
                 if (!p.Eating && p.ClimbTime <= 0 && WorldMap.InInn(p.Position))
                 {
@@ -88,7 +127,6 @@ namespace Sabizan.Core
             float dt = Rules.Dt;
             p.Ack = Math.Max(p.Ack, input.Sequence);
             p.Yaw = input.Yaw; p.Pitch = Rules.Clamp(input.Pitch, -1.2f, 1.2f);
-            p.Invulnerable = Math.Max(0, p.Invulnerable - dt);
             p.Stun = Math.Max(0, p.Stun - dt);
             p.MealCooldown = Math.Max(0, p.MealCooldown - dt);
             p.CombatTime = Math.Max(0, p.CombatTime - dt);
@@ -227,7 +265,7 @@ namespace Sabizan.Core
                 {
                     if (victim == attacker || already.Contains(victim.Id)) continue;
                     var target = victim;
-                    // Bounded positional rewind, never rewind invulnerability, meals or death.
+                    // Bounded positional rewind only changes position; current meals and death remain authoritative.
                     if (inputs.TryGetValue(attacker.Id, out var input) && RewindTicksLimit > 0)
                     {
                         int targetTick = Math.Max(Tick - RewindTicksLimit, Math.Min(Tick, input.ViewTick));
@@ -302,8 +340,8 @@ namespace Sabizan.Core
         }
         static void Die(PlayerState p)
         {
-            if (p.RespawnTime > 0) return;
-            p.Hp = 0; p.Deaths++; p.Streak = 0; p.RespawnTime = Rules.RespawnDelay;
+            if (p.Dead) return;
+            p.Hp = 0; p.Deaths++; p.Streak = 0;
             p.AttackTime = p.DodgeTime = p.MealTime = p.ClimbTime = 0;
             p.Guarding = p.Deflecting = false; p.Velocity = Vector3.Zero; p.Signal(3);
         }

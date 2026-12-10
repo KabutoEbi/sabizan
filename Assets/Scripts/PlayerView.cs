@@ -85,17 +85,17 @@ namespace Sabizan
             float height = p.Crouched ? .65f : 1;
             body.localPosition = new Vector3(0, height, 0); head.localPosition = new Vector3(0, p.Crouched ? 1.07f : 1.65f, 0);
             hair.localPosition = head.localPosition + new Vector3(0, .12f, -.03f);
-            bodyRenderer.sharedMaterial = p.Invulnerable > 0 ? glow : cloth;
+            bodyRenderer.sharedMaterial = cloth;
             foreach (var renderer in placeholderBody) renderer.enabled = character == null && !p.Dead;
             sheath.GetComponent<Renderer>().enabled = !p.Dead;
             wakizashi.GetComponent<Renderer>().enabled = !p.Dead;
             character?.Update(p, bodyRenderer.sharedMaterial, dt);
-            bool seppuku = p.Dead && p.Effect == 5 && p.RespawnTime > Rules.RespawnDelay - .6f;
+            bool seppuku = p.Dead && p.Effect == 5;
             if (seppuku)
             {
                 bodyRenderer.enabled = true; head.GetComponent<Renderer>().enabled = true;
                 wakizashi.GetComponent<Renderer>().enabled = true;
-                wakizashi.localPosition = new Vector3(0, .9f, .45f - (Rules.RespawnDelay - p.RespawnTime) * .5f);
+                wakizashi.localPosition = new Vector3(0, .9f, .15f);
                 wakizashi.localRotation = Quaternion.identity;
             }
             else { wakizashi.localPosition = new Vector3(-.33f, .85f, -.1f); wakizashi.localRotation = Quaternion.Euler(0, -25, 0); }

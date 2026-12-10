@@ -5,9 +5,9 @@ namespace Sabizan.Core
 {
     public static class Rules
     {
-        public const int Protocol = 1, MaxPlayers = 8, TickRate = 30;
+        public const int Protocol = 3, MaxPlayers = 8, TickRate = 30;
         public const float Dt = 1f / TickRate, MaxHp = 100, MaxStamina = 100;
-        public const float RespawnDelay = 5, Protection = 5, LogoutDelay = 10;
+        public const float LogoutDelay = 10;
         public const float MealTime = 10, MealCooldown = 15, CombatTimeout = 8;
         public const float Radius = .35f, Height = 1.8f, CrouchHeight = 1.15f;
         public const float Windup = .18f, Active = .3f, Recovery = .32f;
@@ -26,7 +26,7 @@ namespace Sabizan.Core
     public enum Buttons : ushort
     {
         None = 0, Walk = 1, Sprint = 2, Crouch = 4, Guard = 8, Deflect = 16,
-        Jump = 32, Attack = 64, Sheathe = 128, Step = 256, Roll = 512, Climb = 1024, Respawn = 2048
+        Jump = 32, Attack = 64, Sheathe = 128, Step = 256, Roll = 512, Climb = 1024, Die = 2048
     }
 
     public struct PlayerInput
@@ -51,9 +51,10 @@ namespace Sabizan.Core
     {
         public int Id, Ack, Kills, Deaths, Streak, BestStreak, AttackId, EventId;
         public string Name = "Ronin";
-        public Vector3 Position, Velocity, DodgeDirection;
+        public string SessionId = "";
+        public Vector3 Position, LogoutPosition, Velocity, DodgeDirection;
         public float Yaw, Pitch, Swing, Hp = Rules.MaxHp, Stamina = Rules.MaxStamina;
-        public float AttackTime, DodgeTime, Stun, Invulnerable, RespawnTime, MealTime, MealCooldown;
+        public float AttackTime, DodgeTime, Stun, MealTime, MealCooldown;
         public float CombatTime, LogoutTime, ClimbTime;
         public Vector3 ClimbStart, ClimbEnd;
         public bool Drawn, Guarding, Deflecting, Crouched, Grounded = true, Connected = true, Rolling;
@@ -63,7 +64,7 @@ namespace Sabizan.Core
         public bool Attacking => AttackTime > 0;
         public bool ActiveBlade => AttackTime > Rules.Recovery && AttackTime <= Rules.Recovery + Rules.Active;
         public float BodyHeight => Crouched ? Rules.CrouchHeight : Rules.Height;
-        public bool CanFight => !Dead && !Eating && !WorldMap.InInn(Position) && Invulnerable <= 0 && ClimbTime <= 0;
+        public bool CanFight => !Dead && !Eating && !WorldMap.InInn(Position) && ClimbTime <= 0;
         public PlayerState Copy() => (PlayerState)MemberwiseClone();
         public void Signal(int effect) { Effect = effect; EventId++; }
     }

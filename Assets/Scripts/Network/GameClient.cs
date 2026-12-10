@@ -10,7 +10,7 @@ namespace Sabizan.Network
     public sealed class GameClient : IDisposable
     {
         readonly TcpClient socket = new TcpClient();
-        readonly string name;
+        readonly string name, sessionId;
         readonly Task connectTask;
         readonly Stopwatch clock = Stopwatch.StartNew();
         Connection connection;
@@ -19,9 +19,11 @@ namespace Sabizan.Network
         public Snapshot Latest { get; private set; }
         public string Error { get; private set; } = "";
         public bool Connected => connection != null && !connection.Closed && Error.Length == 0;
-        public GameClient(string host, int port, string name)
+        public GameClient(string host, int port, string name, string sessionId = null)
         {
             this.name = name;
+            this.sessionId = GameSimulation.CleanSessionId(sessionId);
+            if (this.sessionId.Length == 0) this.sessionId = Guid.NewGuid().ToString("N");
             connectTask = socket.ConnectAsync(host, port);
         }
         public Snapshot Poll()
@@ -32,7 +34,7 @@ namespace Sabizan.Network
                 if (connectTask.IsFaulted) { Error = connectTask.Exception?.GetBaseException().Message ?? "Connection failed"; return null; }
                 if (!connectTask.IsCompleted)
                 { if (clock.Elapsed.TotalSeconds > 5) { Error = "Connection timed out"; socket.Close(); } return null; }
-                connection = new Connection(socket); connection.Send(Wire.Hello(name)); lastSnapshot = clock.Elapsed.TotalSeconds;
+                connection = new Connection(socket); connection.Send(Wire.Hello(name, sessionId)); lastSnapshot = clock.Elapsed.TotalSeconds;
             }
             Snapshot newest = null;
             try

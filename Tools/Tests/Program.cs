@@ -36,8 +36,8 @@ internal static class Program
     {
         Test("movement, sprint stamina, crouch, jump and no fall damage", Movement);
         Test("wall collision, step, roof climbing and non-climbable walls", Terrain);
-        Test("player collision remains active during spawn protection", PlayerCollision);
-        Test("protection blocks attacks and damage, dodge has no immunity", Protection);
+        Test("player collision keeps actors separated", PlayerCollision);
+        Test("death reconnect uses a random unoccupied spawn", SpawnSelection);
         Test("step and roll use movement direction and spend stamina", Dodge);
         Test("attack input draws the sword and preserves the swing direction", AttackDirection);
         Test("one swing hits multiple people only once", MultiHit);
@@ -45,14 +45,14 @@ internal static class Program
         Test("guard, deflect and attacking blade collisions", Guards);
         Test("same-tick trade credits both kills and deaths", Trade);
         Test("simultaneous attackers share kill credit", SharedKill);
-        Test("death, random respawn, healing and streak reset", Respawn);
+        Test("death returns to lobby and reconnect respawns immediately", DeathReconnect);
         Test("inn locks movement and combat, heals and ejects after 10 seconds", Inn);
-        Test("disconnect leaves a vulnerable body for 10 seconds", Logout);
+        Test("logout reconnect restores the saved position", Logout);
         Test("client prediction replays the same movement", Prediction);
-        Test("bounded pose rewind compensates latency without bypassing protection", Rewind);
+        Test("bounded pose rewind compensates latency without bypassing safe zones", Rewind);
         Test("protocol roundtrip and invalid input validation", Protocol);
         Test("real TCP: eight clients, full rejection, replication and disconnect", Network);
-        Test("real TCP: logout and connection loss reserve slots until bodies expire", NetworkRejoin);
+        Test("real TCP: logout reconnect restores identity and position", NetworkRejoin);
         Test("eight-player simulation tick budget", TickBudget);
     }
     static void Test(string name, Action test)
@@ -63,7 +63,7 @@ internal static class Program
     static void Check(bool value, string reason) { if (!value) throw new Exception(reason); }
     static PlayerState Add(GameSimulation sim, Vector3 position)
     {
-        var p = sim.Join("Test"); p.Position = position; p.Invulnerable = 0; p.CombatTime = 100;
+        var p = sim.Join("Test"); p.Position = position; p.CombatTime = 100;
         return p;
     }
     static void Step(GameSimulation sim, int count = 1)
@@ -101,15 +101,24 @@ internal static class Program
     static void PlayerCollision()
     {
         var sim = new GameSimulation(); var a = Add(sim, Vector3.Zero); var b = Add(sim, Vector3.Zero);
-        a.Invulnerable = b.Invulnerable = 4; Step(sim);
-        Check(Vector3.Distance(a.Position, b.Position) >= Rules.Radius * 2 - .01f, "protected actors overlap");
+        Step(sim);
+        Check(Vector3.Distance(a.Position, b.Position) >= Rules.Radius * 2 - .01f, "actors overlap");
     }
-    static void Protection()
+    static void SpawnSelection()
     {
-        var sim = new GameSimulation(); var a = Add(sim, Vector3.Zero); var b = Add(sim, new Vector3(0, 0, 1.5f));
-        a.Invulnerable = 2; Input(a, Buttons.Attack); Step(sim); Check(!a.Attacking, "protected attack");
-        a.Invulnerable = 0; b.Invulnerable = 2; Strike(a); Step(sim); Check(b.Hp == 100, "protected damage");
-        b.Invulnerable = 0; b.DodgeTime = .3f; b.DodgeDirection = Vector3.Zero; Strike(a); Step(sim); Check(b.Hp < 100, "dodge received no damage");
+        var sim = new GameSimulation(3);
+        const string session = "spawn-test-session";
+        var player = sim.Join("Test", session);
+        player.Position = WorldMap.Spawns[0];
+        var other = Add(sim, WorldMap.Spawns[1]);
+        var previous = player.Position;
+        Input(player, Buttons.Die); Step(sim);
+        sim.Disconnect(player.Id);
+        var returned = sim.Join("Test", session);
+        Check(returned == player && !returned.Dead, "death session was not restored");
+        Check(WorldMap.Spawns.Contains(returned.Position), "reconnect did not use a spawn candidate");
+        Check(Vector3.DistanceSquared(returned.Position, previous) > 9, "death reconnect reused the death location");
+        Check(Vector3.DistanceSquared(returned.Position, other.Position) > 1, "death reconnect overlapped another player");
     }
     static void MultiHit()
     {
@@ -201,14 +210,21 @@ internal static class Program
         a.Yaw = .3f; b.Yaw = -.3f; b.Crouched = true; Strike(a); Strike(b); Step(sim);
         Check(victim.Dead && a.Kills == 1 && b.Kills == 1, $"shared kill {victim.Hp} {a.Kills}/{b.Kills}");
     }
-    static void Respawn()
+    static void DeathReconnect()
     {
-        var sim = new GameSimulation(2); var p = Add(sim, Vector3.Zero); p.Streak = 5; p.BestStreak = 5;
-        Input(p, Buttons.Respawn); Step(sim); Input(p);
+        const string session = "death-return-session";
+        var sim = new GameSimulation(2); var p = sim.Join("Test", session); var target = Add(sim, new Vector3(20, 0, 20));
+        p.Position = Vector3.Zero; p.Streak = 5; p.BestStreak = 5;
+        Input(p, Buttons.Die); Step(sim); Input(p);
         Check(p.Dead && p.Deaths == 1 && p.Streak == 0, "voluntary death");
-        Step(sim, 149); Check(p.Dead, "early respawn"); Step(sim, 3);
-        Check(!p.Dead && p.Invulnerable > 4.8f && p.Hp == 100 && p.Stamina == 100 && !p.Drawn && p.BestStreak == 5, "respawn reset");
-        Check(p.Position.LengthSquared() > 9, "same respawn location");
+        Step(sim, Rules.TickRate * 10); Check(p.Dead, "death auto-respawned without reconnect");
+        sim.Disconnect(p.Id); Check(!sim.Players.Contains(p), "dead player remained in the world after returning to lobby");
+        var returned = sim.Join("Test", session);
+        Check(returned == p && !p.Dead && p.Hp == 100 && p.Stamina == 100 && !p.Drawn && p.BestStreak == 5, "death reconnect reset");
+        Check(p.Position.LengthSquared() > 9, "death reconnect reused the death location");
+        p.Position = Vector3.Zero; target.Position = new Vector3(0, 0, 1.5f); target.Hp = 100;
+        Input(p, Buttons.Attack); Step(sim); Input(p); Step(sim, 24);
+        Check(target.Hp < 100, "reconnected player could not attack immediately");
     }
     static void Inn()
     {
@@ -218,19 +234,27 @@ internal static class Program
         Check(p.Eating && p.Position == position && !p.Attacking, "meal movement/time");
         Input(p); Step(sim, 3);
         Check(!p.Eating && p.Hp == 100 && p.Stamina == 100 && p.MealCooldown > 14 && p.Position == WorldMap.InnExit, "meal completion");
-        Check(p.Invulnerable == 0, "exit immunity"); p.Position = new Vector3(0, 0, 22);
+        p.Position = new Vector3(0, 0, 22);
         Check(!p.CanFight, "inn interior must always be safe");
         Step(sim); Check(!p.Eating && p.Position == WorldMap.InnExit, "reentry cooldown");
     }
     static void Logout()
     {
-        var sim = new GameSimulation(); var a = Add(sim, Vector3.Zero); var b = Add(sim, new Vector3(0, 0, 1.5f)); b.Hp = 20; b.Streak = 3;
-        sim.Disconnect(b.Id); Check(!b.Connected && b.Streak == 0, "logout state"); Strike(a); Step(sim);
-        Check(b.Dead && b.Deaths == 1 && a.Kills == 1, "logout body is not vulnerable");
-        Step(sim, Rules.TickRate * (int)Rules.LogoutDelay - 2);
-        Check(sim.Players.Contains(b), "early ghost removal");
-        Step(sim);
-        Check(!sim.Players.Contains(b), "body still present after ten seconds");
+        const string session = "logout-return-session";
+        var sim = new GameSimulation(); var p = sim.Join("Test", session);
+        var logoutPosition = new Vector3(7, 0, -12); p.Position = logoutPosition; p.Hp = 20; p.Stamina = 30; p.Drawn = true; p.Streak = 3;
+        sim.Disconnect(p.Id); Check(!p.Connected && p.Streak == 0, "logout state");
+        Step(sim, Rules.TickRate * (int)Rules.LogoutDelay + 2);
+        Check(!sim.Players.Contains(p), "body still present after ten seconds");
+        var returned = sim.Join("Test", session);
+        Check(returned == p && p.Connected && p.Position == logoutPosition, "logout position was not restored");
+        Check(p.Hp == 100 && p.Stamina == 100 && !p.Drawn, "logout reconnect did not reset actor state");
+
+        var attacker = Add(sim, Vector3.Zero); p.Position = new Vector3(0, 0, 1.5f); p.Hp = 20;
+        sim.Disconnect(p.Id); Strike(attacker); Step(sim);
+        Check(p.Dead && p.Deaths == 1 && attacker.Kills == 1, "logout body is not vulnerable");
+        var afterDeath = sim.Join("Test", session);
+        Check(afterDeath == p && !p.Dead && p.Position != p.LogoutPosition, "killed logout body did not switch to random spawn");
     }
     static void Prediction()
     {
@@ -245,6 +269,13 @@ internal static class Program
     static void Protocol()
     {
         var sim = new GameSimulation(); var p = Add(sim, new Vector3(3, 1, 7)); p.Name = "剣士"; p.Kills = 7; p.ClimbTime = .3f; p.DodgeDirection = Vector3.UnitZ;
+        const string session = "protocol-session-01";
+        using (var hello = Wire.Read(Wire.Hello(p.Name, session)))
+        {
+            Check((Message)hello.ReadByte() == Message.Hello && hello.ReadInt32() == Rules.Protocol &&
+                hello.ReadString() == p.Name && hello.ReadString() == session && hello.BaseStream.Position == hello.BaseStream.Length,
+                "hello identity roundtrip");
+        }
         byte[] bytes = Wire.Snapshot(sim.Capture(p.Id, 17)); Check(bytes.Length < Wire.MaxFrame, "oversized snapshot");
         using (var reader = Wire.Read(bytes))
         {
@@ -254,6 +285,7 @@ internal static class Program
         }
         Check(!new PlayerInput { X = float.NaN }.IsValid && !new PlayerInput { X = 2 }.IsValid && !new PlayerInput { Buttons = (Buttons)65535 }.IsValid, "input validation");
         Check(GameSimulation.CleanName("<b>\nName") == "bName", "name escaping");
+        Check(GameSimulation.CleanSessionId("short") == "" && GameSimulation.CleanSessionId(session) == session, "session identity validation");
     }
     static void Rewind()
     {
@@ -264,7 +296,7 @@ internal static class Program
             b.Position = new Vector3(2.5f, 0, 1.6f); Strike(a);
             var input = commands[a.Id]; input.ViewTick = 1; commands[a.Id] = input; Step(sim);
             Check(enabled ? b.Hp < 100 : b.Hp == 100, "rewind did not change hit result");
-            b.Hp = 100; b.Invulnerable = 2; Strike(a); Step(sim); Check(b.Hp == 100, "rewind bypassed protection");
+            b.Hp = 100; b.MealTime = 2; Strike(a); Step(sim); Check(b.Hp == 100, "rewind bypassed meal safe zone");
         }
         foreach (int age in new[] { 2, 4, Rules.MaxRewindTicks, Rules.MaxRewindTicks + 1 })
         {
@@ -294,6 +326,11 @@ internal static class Program
                 Pump(server, clients, 100);
                 Check(clients.All(c => c.Latest != null && c.Error == "" && c.Latest.Players.Length == 8), "eight clients failed: " + string.Join(",", clients.Select(c => c.Error)));
                 Check(clients.Select(c => c.Latest.LocalId).Distinct().Count() == 8, "duplicate ids");
+                using (var ninth = new GameClient("127.0.0.1", server.Port, "Ninth"))
+                {
+                    Pump(server, clients.Concat(new[] { ninth }).ToArray(), 50);
+                    Check(ninth.Error.Contains("full"), "ninth not rejected: " + ninth.Error);
+                }
                 var local = clients[0].Latest.LocalId; var before = server.Simulation.Players.Find(p => p.Id == local).Position;
                 for (int i = 1; i <= 40; i++)
                 {
@@ -304,26 +341,24 @@ internal static class Program
                 Check(server.Simulation.Players.Find(p => p.Id == local).Position != before, "network movement");
                 var attacker = server.Simulation.Players.Find(p => p.Id == local);
                 var victim = server.Simulation.Players.Find(p => p.Id == clients[1].Latest.LocalId);
-                attacker.Position = Vector3.Zero; attacker.Invulnerable = 0; attacker.AttackTime = 0; attacker.Stamina = 100;
-                victim.Position = new Vector3(0, 0, 1.5f); victim.Hp = 20; victim.Invulnerable = 0;
+                attacker.Position = Vector3.Zero; attacker.AttackTime = 0; attacker.Stamina = 100;
+                victim.Position = new Vector3(0, 0, 1.5f); victim.Hp = 20;
                 foreach (var other in server.Simulation.Players.Where(p => p != attacker && p != victim)) other.Position = new Vector3(-30 + other.Id, 0, -30);
                 clients[0].Send(new PlayerInput { Sequence = 41, Buttons = Buttons.Attack, ViewTick = server.Simulation.Tick }); Pump(server, clients, 40);
                 Check(attacker.Kills == 1 && victim.Deaths == 1, "network combat failed");
                 Check(clients.All(c => c.Latest.Players.Any(p => p.Id == local && p.Kills == 1) && c.Latest.Players.Any(p => p.Id == victim.Id && p.Deaths == 1)), "combat result differs between clients");
-                using (var ninth = new GameClient("127.0.0.1", server.Port, "Ninth"))
-                {
-                    Pump(server, clients.Concat(new[] { ninth }).ToArray(), 50);
-                    Check(ninth.Error.Contains("full"), "ninth not rejected: " + ninth.Error);
-                }
                 // Every client receives the same authoritative tick and combat state.
                 foreach (var c in clients) c.Poll();
                 var reference = server.Simulation.Capture();
                 Check(clients.All(c => c.Latest.Players.All(p => reference.Players.Any(q => q.Id == p.Id && q.Kills == p.Kills && q.Deaths == p.Deaths))), "replication mismatch");
+                Pump(server, clients, 100);
+                Check(!server.Simulation.Players.Any(p => p.Id == victim.Id) && clients[1].Error.Length > 0,
+                    "dead client was not returned to the lobby");
                 clients[0].Logout(); Pump(server, clients, 10);
                 Check(!server.Simulation.Players.Find(p => p.Id == local).Connected, "logout not applied");
                 using (var invalid = new TcpClient("127.0.0.1", server.Port))
                 { invalid.GetStream().Write(new byte[] { 255, 255, 255, 127 }, 0, 4); Pump(server, clients, 5); }
-                Check(clients.Skip(1).All(c => c.Error == ""), "bad frame affected other peers");
+                Check(clients.Skip(2).All(c => c.Error == ""), "bad frame affected other peers");
             }
             finally { foreach (var c in clients) c.Dispose(); }
         }
@@ -336,14 +371,16 @@ internal static class Program
     static void NetworkRejoin()
     {
         using var server = new GameServer(0, 1, true);
+        var sessions = Enumerable.Range(0, Rules.MaxPlayers).Select(i => "network-session-" + i).ToArray();
         var clients = Enumerable.Range(0, Rules.MaxPlayers)
-            .Select(i => new GameClient("127.0.0.1", server.Port, "Player " + i)).ToArray();
+            .Select(i => new GameClient("127.0.0.1", server.Port, "Player " + i, sessions[i])).ToArray();
         try
         {
             Pump(server, clients, 100);
             Check(clients.All(c => c.Latest?.Players.Length == Rules.MaxPlayers), "initial lobby did not fill");
             int logoutId = clients[0].Latest.LocalId;
             int lostId = clients[1].Latest.LocalId;
+            var logoutPosition = clients[0].Latest.Players.Single(p => p.Id == logoutId).Position;
             var remaining = clients.Skip(2).ToArray();
             clients[0].Logout();
             clients[1].Dispose();
@@ -358,6 +395,15 @@ internal static class Program
                 Pump(server, remaining.Append(waiting).ToArray(), 50);
                 Check(waiting.Error.Contains("full"), "reserved slots were reused early");
             }
+
+            using (var rejoined = new GameClient("127.0.0.1", server.Port, "Player 0", sessions[0]))
+            {
+                Pump(server, remaining.Append(rejoined).ToArray(), 50);
+                var restored = rejoined.Latest?.Players.SingleOrDefault(p => p.Id == logoutId);
+                Check(rejoined.Error == "" && rejoined.Latest?.LocalId == logoutId && restored != null && restored.Position == logoutPosition,
+                    "logout reconnect did not reclaim the player at the saved position");
+            }
+            Pump(server, remaining, 10);
             Pump(server, remaining, Rules.TickRate * (int)Rules.LogoutDelay);
             Check(remaining.All(c => c.Latest.Players.Length == remaining.Length), "expired bodies are still replicated");
 

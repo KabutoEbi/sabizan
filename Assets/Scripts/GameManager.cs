@@ -33,7 +33,7 @@ namespace Sabizan
         static readonly Color LobbyLine = new Color32(105, 102, 94, 255);
         static readonly Color LobbyGold = new Color32(219, 194, 153, 255);
         static readonly Color LobbyRed = new Color32(164, 33, 39, 255);
-        string host = "127.0.0.1", portText = "7777", playerName = "Ronin", status = "", binding;
+        string host = "127.0.0.1", portText = "7777", playerName = "Ronin", playerId = "", status = "", binding;
         int sequence, serverPort = 7777;
         float accumulator, yaw, pitch = .2f, swing, latency, lastMouseTime, cameraKick;
         Buttons pending;
@@ -70,6 +70,13 @@ namespace Sabizan
             settings = new PlayerSettings(); AudioListener.volume = settings.Volume;
             QualitySettings.SetQualityLevel(settings.Quality, true);
             playerName = PlayerPrefs.GetString("name", "Ronin");
+            playerId = GameSimulation.CleanSessionId(Argument(args, "--player-id"));
+            if (playerId.Length == 0) playerId = GameSimulation.CleanSessionId(PlayerPrefs.GetString("player-id", ""));
+            if (playerId.Length == 0)
+            {
+                playerId = Guid.NewGuid().ToString("N");
+                PlayerPrefs.SetString("player-id", playerId); PlayerPrefs.Save();
+            }
             host = PlayerPrefs.GetString("host", "127.0.0.1"); portText = serverPort.ToString();
             foreach (var oldCamera in FindObjectsByType<Camera>()) oldCamera.gameObject.SetActive(false);
             foreach (var light in FindObjectsByType<Light>()) light.enabled = false;
@@ -142,7 +149,7 @@ namespace Sabizan
             if (settings.Pressed("Step")) pending |= Buttons.Step;
             if (settings.Pressed("Roll")) pending |= Buttons.Roll;
             if (settings.Pressed("Climb")) pending |= Buttons.Climb;
-            if (settings.Pressed("Respawn")) pending |= Buttons.Respawn;
+            if (settings.Pressed("Die")) pending |= Buttons.Die;
         }
         void ClientTick()
         {
@@ -179,6 +186,7 @@ namespace Sabizan
             if (predicted != null && authoritative.EventId != predicted.EventId && authoritative.Effect <= 2) cameraKick = .2f;
             predicted = authoritative.Copy();
             foreach (var input in unacked) GameSimulation.MoveActor(predicted, input);
+            if (authoritative.Dead && !leaving) StartCoroutine(ReturnAfterDeath());
         }
         void RenderPlayers()
         {
@@ -218,7 +226,7 @@ namespace Sabizan
                 }
                 playerName = GameSimulation.CleanName(playerName);
                 PlayerPrefs.SetString("name", playerName); PlayerPrefs.SetString("host", host); PlayerPrefs.Save();
-                client = new GameClient(host.Trim(), port, playerName);
+                client = new GameClient(host.Trim(), port, playerName, playerId);
                 status = "Connecting..."; sequence = 0; paused = showSettings = leaving = false;
             }
             catch (Exception ex) { status = ex.Message; }
@@ -227,7 +235,13 @@ namespace Sabizan
         {
             leaving = true; client?.Logout(); SetCursor(false);
             yield return new WaitForSecondsRealtime(.15f);
-            CloseClient(); status = $"Logged out. Character remains for {Rules.LogoutDelay} seconds."; leaving = false;
+            CloseClient(); status = "Logged out. Reconnect to resume at the logout position."; leaving = false;
+        }
+        IEnumerator ReturnAfterDeath()
+        {
+            leaving = true; client?.Logout(); SetCursor(false);
+            yield return new WaitForSecondsRealtime(.15f);
+            CloseClient(); status = "Defeated. Reconnect to respawn at a random location."; leaving = false;
         }
         void CloseClient()
         {
@@ -407,7 +421,7 @@ namespace Sabizan
             GUILayout.EndArea();
             GUI.Label(new Rect(width - 370, 24, 340, 32), $"{snapshot.Players.Count(p => p.Connected)}/8  |  30 Hz  |  {latency:0} ms" + (latency > 120 ? "  HIGH PING" : ""), smallStyle);
             GUI.Label(new Rect(30, 22, 1000, 30), $"{settings.Label("Attack")} + direction: slash   |   {settings.Label("Guard")}: guard   |   {settings.Label("Deflect")} + guard: deflect   |   ESC: menu", smallStyle);
-            string state = me.Dead ? $"RESPAWN IN {me.RespawnTime:0.0}s" : me.Eating ? $"RESTING  {me.MealTime:0.0}s" : me.Invulnerable > 0 ? $"SPAWN PROTECTION  {me.Invulnerable:0.0}s" : me.ClimbTime > 0 ? "CLIMBING" : "";
+            string state = me.Dead ? "RETURNING TO LOBBY" : me.Eating ? $"RESTING  {me.MealTime:0.0}s" : me.ClimbTime > 0 ? "CLIMBING" : "";
             if (state.Length > 0) GUI.Box(new Rect(width / 2 - 180, height - 80, 360, 45), state, buttonStyle);
             DrawNames(width, height, scale);
             if (paused)
@@ -420,7 +434,7 @@ namespace Sabizan
                 {
                     if (GUILayout.Button("Resume", buttonStyle)) { paused = false; SetCursor(true); }
                     if (GUILayout.Button("Settings & controls", buttonStyle)) showSettings = true;
-                    if (GUILayout.Button("Respawn (adds one death)", buttonStyle)) { pending |= Buttons.Respawn; paused = false; SetCursor(true); }
+                    if (GUILayout.Button("Die and return to lobby", buttonStyle)) { pending |= Buttons.Die; paused = false; SetCursor(true); }
                     GUI.enabled = !leaving;
                     if (GUILayout.Button("Log out", buttonStyle)) StartCoroutine(Leave());
                     GUI.enabled = true;

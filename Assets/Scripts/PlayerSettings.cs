@@ -12,7 +12,7 @@ namespace Sabizan
             { "Forward", Key.W }, { "Back", Key.S }, { "Left", Key.A }, { "Right", Key.D },
             { "Walk", Key.LeftAlt }, { "Sprint", Key.LeftShift }, { "Jump", Key.Space },
             { "Crouch", Key.C }, { "Step", Key.Q }, { "Roll", Key.LeftCtrl },
-            { "Climb", Key.E }, { "Sheathe", Key.R }, { "Respawn", Key.F8 }, { "Deflect", Key.F },
+            { "Climb", Key.E }, { "Sheathe", Key.R }, { "Die", Key.F8 }, { "Deflect", Key.F },
             { "Attack", Key.None }, { "Guard", Key.None }
         };
         public readonly Dictionary<string, int> MouseButtons = new Dictionary<string, int> { { "Attack", 0 }, { "Guard", 1 } };
@@ -22,7 +22,8 @@ namespace Sabizan
         {
             foreach (var name in new List<string>(Keys.Keys))
             {
-                var key = (Key)PlayerPrefs.GetInt("key." + name, (int)Keys[name]);
+                string savedName = name == "Die" && PlayerPrefs.HasKey("key.Respawn") && !PlayerPrefs.HasKey("key.Die") ? "Respawn" : name;
+                var key = (Key)PlayerPrefs.GetInt("key." + savedName, (int)Keys[name]);
                 if (Enum.IsDefined(typeof(Key), key) && key != Key.Escape) Keys[name] = key;
             }
             foreach (var name in new List<string>(MouseButtons.Keys)) MouseButtons[name] = Mathf.Clamp(PlayerPrefs.GetInt("mouse." + name, MouseButtons[name]), 0, 2);

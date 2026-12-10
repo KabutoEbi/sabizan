@@ -17,7 +17,10 @@ namespace Sabizan.Network
             { writer.Write((byte)kind); write?.Invoke(writer); return stream.ToArray(); }
         }
         public static BinaryReader Read(byte[] bytes) => new BinaryReader(new MemoryStream(bytes), Encoding.UTF8);
-        public static byte[] Hello(string name) => Pack(Message.Hello, w => { w.Write(Rules.Protocol); w.Write(GameSimulation.CleanName(name)); });
+        public static byte[] Hello(string name, string sessionId) => Pack(Message.Hello, w =>
+        {
+            w.Write(Rules.Protocol); w.Write(GameSimulation.CleanName(name)); w.Write(GameSimulation.CleanSessionId(sessionId));
+        });
         public static byte[] Input(PlayerInput p) => Pack(Message.Input, w =>
         {
             w.Write(p.Sequence); w.Write(p.ViewTick); w.Write(p.X); w.Write(p.Z); w.Write(p.Yaw); w.Write(p.Pitch); w.Write(p.Swing); w.Write((ushort)p.Buttons);
@@ -37,7 +40,7 @@ namespace Sabizan.Network
                 w.Write(p.Id); w.Write(p.Ack); w.Write(p.Name);
                 Vec(w, p.Position); Vec(w, p.Velocity); Vec(w, p.DodgeDirection); Vec(w, p.ClimbStart); Vec(w, p.ClimbEnd);
                 w.Write(p.Yaw); w.Write(p.Pitch); w.Write(p.Swing); w.Write(p.Hp); w.Write(p.Stamina);
-                w.Write(p.AttackTime); w.Write(p.DodgeTime); w.Write(p.Stun); w.Write(p.Invulnerable); w.Write(p.RespawnTime);
+                w.Write(p.AttackTime); w.Write(p.DodgeTime); w.Write(p.Stun);
                 w.Write(p.MealTime); w.Write(p.MealCooldown); w.Write(p.CombatTime); w.Write(p.LogoutTime); w.Write(p.ClimbTime);
                 w.Write(p.Kills); w.Write(p.Deaths); w.Write(p.Streak); w.Write(p.BestStreak); w.Write(p.AttackId); w.Write(p.EventId); w.Write(p.Effect);
                 w.Write(p.Drawn); w.Write(p.Guarding); w.Write(p.Deflecting); w.Write(p.Crouched); w.Write(p.Grounded); w.Write(p.Connected); w.Write(p.Rolling);
@@ -54,7 +57,7 @@ namespace Sabizan.Network
                 var p = new PlayerState { Id = r.ReadInt32(), Ack = r.ReadInt32(), Name = r.ReadString() };
                 p.Position = Vec(r); p.Velocity = Vec(r); p.DodgeDirection = Vec(r); p.ClimbStart = Vec(r); p.ClimbEnd = Vec(r);
                 p.Yaw = r.ReadSingle(); p.Pitch = r.ReadSingle(); p.Swing = r.ReadSingle(); p.Hp = r.ReadSingle(); p.Stamina = r.ReadSingle();
-                p.AttackTime = r.ReadSingle(); p.DodgeTime = r.ReadSingle(); p.Stun = r.ReadSingle(); p.Invulnerable = r.ReadSingle(); p.RespawnTime = r.ReadSingle();
+                p.AttackTime = r.ReadSingle(); p.DodgeTime = r.ReadSingle(); p.Stun = r.ReadSingle();
                 p.MealTime = r.ReadSingle(); p.MealCooldown = r.ReadSingle(); p.CombatTime = r.ReadSingle(); p.LogoutTime = r.ReadSingle(); p.ClimbTime = r.ReadSingle();
                 p.Kills = r.ReadInt32(); p.Deaths = r.ReadInt32(); p.Streak = r.ReadInt32(); p.BestStreak = r.ReadInt32();
                 p.AttackId = r.ReadInt32(); p.EventId = r.ReadInt32(); p.Effect = r.ReadInt32();
