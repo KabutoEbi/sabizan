@@ -18,7 +18,7 @@
 | [02-player.md](02-player.md) | プレイヤー状態、移動、HP、スタミナ、外見 |
 | [03-combat.md](03-combat.md) | 攻撃、防御、回避、ダメージ、衝突 |
 | [04-weapons-equipment.md](04-weapons-equipment.md) | 打刀、脇差、装備、武器スキン |
-| [05-death-respawn.md](05-death-respawn.md) | 死亡、キル判定、スポーン、無敵、任意リスポーン |
+| [05-death-respawn.md](05-death-respawn.md) | 死亡、キル判定、スポーン、任意リスポーン |
 | [06-progression-rewards.md](06-progression-rewards.md) | ランク、戦績、KP、ランキング、スキン、課金 |
 | [07-world-and-facilities.md](07-world-and-facilities.md) | マップ、環境、NPC、飲食店 |
 | [08-social-and-moderation.md](08-social-and-moderation.md) | フレンド、組織、ブロック、通報、名前 |
