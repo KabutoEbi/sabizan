@@ -340,7 +340,6 @@ namespace Sabizan.Core
         }
         static void Die(PlayerState p)
         {
-            if (p.Dead) return;
             p.Hp = 0; p.Deaths++; p.Streak = 0;
             p.AttackTime = p.DodgeTime = p.MealTime = p.ClimbTime = 0;
             p.Guarding = p.Deflecting = false; p.Velocity = Vector3.Zero; p.Signal(3);
