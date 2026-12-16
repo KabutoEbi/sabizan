@@ -9,7 +9,6 @@ namespace Sabizan
     {
         public const string LobbyScene = "SampleScene";
 
-        Font font;
         GUIStyle labelStyle;
         bool openingLobby;
 
@@ -26,7 +25,6 @@ namespace Sabizan
 
             Cursor.lockState = CursorLockMode.None;
             Cursor.visible = true;
-            font = Font.CreateDynamicFontFromOSFont(new[] { "Yu Gothic", "Meiryo", "Arial" }, 18);
         }
 
         void Update()
@@ -51,7 +49,7 @@ namespace Sabizan
             {
                 labelStyle = new GUIStyle(GUI.skin.label)
                 {
-                    font = font,
+                    font = Resources.Load<Font>("BIZUDPGothic-Regular"),
                     alignment = TextAnchor.MiddleCenter,
                     fontStyle = FontStyle.Bold
                 };
@@ -96,11 +94,6 @@ namespace Sabizan
             GUI.color = color;
             GUI.DrawTexture(rect, Texture2D.whiteTexture);
             GUI.color = Color.white;
-        }
-
-        void OnDestroy()
-        {
-            if (font != null) Destroy(font);
         }
     }
 }

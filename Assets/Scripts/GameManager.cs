@@ -38,7 +38,6 @@ namespace Sabizan
         float accumulator, yaw, pitch = .2f, swing, latency, lastMouseTime, cameraKick;
         Buttons pending;
         Vector2 scroll;
-        Font font;
         GUIStyle titleStyle, textStyle, smallStyle, buttonStyle, boxStyle;
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
@@ -257,7 +256,7 @@ namespace Sabizan
         void Styles()
         {
             if (textStyle != null) return;
-            font = Font.CreateDynamicFontFromOSFont(new[] { "Yu Gothic", "Meiryo", "Arial" }, 18);
+            var font = Resources.Load<Font>("BIZUDPGothic-Regular");
             textStyle = new GUIStyle(GUI.skin.label) { font = font, fontSize = 18, wordWrap = true, richText = false };
             textStyle.normal.textColor = new Color(.94f, .92f, .85f);
             smallStyle = new GUIStyle(textStyle) { fontSize = 14 };
@@ -272,7 +271,7 @@ namespace Sabizan
                 lobbyBackdrop = Resources.Load<Texture2D>("LobbyBackdrop");
                 lobbyLabelStyle = new GUIStyle(textStyle) { wordWrap = false, clipping = TextClipping.Clip };
                 lobbyActionStyle = new GUIStyle(GUIStyle.none);
-                lobbyFieldStyle = new GUIStyle(GUI.skin.textField) { font = font, fontSize = 17 };
+                lobbyFieldStyle = new GUIStyle(GUI.skin.textField) { font = textStyle.font, fontSize = 17 };
                 lobbyFieldStyle.normal.textColor = Color.white;
             }
 
@@ -489,7 +488,7 @@ namespace Sabizan
         {
             client?.Dispose(); server?.Dispose();
             foreach (var view in views.Values) view.Dispose();
-            world?.Dispose(); if (gameCamera != null) Destroy(gameCamera.gameObject); if (font != null) Destroy(font);
+            world?.Dispose(); if (gameCamera != null) Destroy(gameCamera.gameObject);
             if (!dedicated) SetCursor(false);
         }
     }
