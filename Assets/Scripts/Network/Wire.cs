@@ -23,12 +23,12 @@ namespace Sabizan.Network
         });
         public static byte[] Input(PlayerInput p) => Pack(Message.Input, w =>
         {
-            w.Write(p.Sequence); w.Write(p.ViewTick); w.Write(p.X); w.Write(p.Z); w.Write(p.Yaw); w.Write(p.Pitch); w.Write(p.Swing); w.Write((ushort)p.Buttons);
+            w.Write(p.Sequence); w.Write(p.ViewTick); w.Write(p.X); w.Write(p.Z); w.Write(p.Yaw); w.Write(p.Pitch); w.Write(p.Swing); w.Write(p.HandX); w.Write(p.HandY); w.Write((ushort)p.Buttons);
         });
         public static PlayerInput ReadInput(BinaryReader r) => new PlayerInput
         {
             Sequence = r.ReadInt32(), ViewTick = r.ReadInt32(), X = r.ReadSingle(), Z = r.ReadSingle(),
-            Yaw = r.ReadSingle(), Pitch = r.ReadSingle(), Swing = r.ReadSingle(), Buttons = (Buttons)r.ReadUInt16()
+            Yaw = r.ReadSingle(), Pitch = r.ReadSingle(), Swing = r.ReadSingle(), HandX = r.ReadSingle(), HandY = r.ReadSingle(), Buttons = (Buttons)r.ReadUInt16()
         };
         static void Vec(BinaryWriter w, Vector3 v) { w.Write(v.X); w.Write(v.Y); w.Write(v.Z); }
         static Vector3 Vec(BinaryReader r) => new Vector3(r.ReadSingle(), r.ReadSingle(), r.ReadSingle());
@@ -40,6 +40,7 @@ namespace Sabizan.Network
                 w.Write(p.Id); w.Write(p.Ack); w.Write(p.Name);
                 Vec(w, p.Position); Vec(w, p.Velocity); Vec(w, p.DodgeDirection); Vec(w, p.ClimbStart); Vec(w, p.ClimbEnd);
                 w.Write(p.Yaw); w.Write(p.Pitch); w.Write(p.Swing); w.Write(p.Hp); w.Write(p.Stamina);
+                Vec(w, p.Sword.Grip); Vec(w, p.Sword.Direction); Vec(w, p.Sword.Velocity); Vec(w, p.Sword.AngularVelocity);
                 w.Write(p.AttackTime); w.Write(p.DodgeTime); w.Write(p.Stun);
                 w.Write(p.MealTime); w.Write(p.MealCooldown); w.Write(p.CombatTime); w.Write(p.LogoutTime); w.Write(p.ClimbTime);
                 w.Write(p.Kills); w.Write(p.Deaths); w.Write(p.Streak); w.Write(p.BestStreak); w.Write(p.AttackId); w.Write(p.EventId); w.Write(p.Effect);
@@ -57,6 +58,7 @@ namespace Sabizan.Network
                 var p = new PlayerState { Id = r.ReadInt32(), Ack = r.ReadInt32(), Name = r.ReadString() };
                 p.Position = Vec(r); p.Velocity = Vec(r); p.DodgeDirection = Vec(r); p.ClimbStart = Vec(r); p.ClimbEnd = Vec(r);
                 p.Yaw = r.ReadSingle(); p.Pitch = r.ReadSingle(); p.Swing = r.ReadSingle(); p.Hp = r.ReadSingle(); p.Stamina = r.ReadSingle();
+                p.Sword.Grip = Vec(r); p.Sword.Direction = Vec(r); p.Sword.Velocity = Vec(r); p.Sword.AngularVelocity = Vec(r);
                 p.AttackTime = r.ReadSingle(); p.DodgeTime = r.ReadSingle(); p.Stun = r.ReadSingle();
                 p.MealTime = r.ReadSingle(); p.MealCooldown = r.ReadSingle(); p.CombatTime = r.ReadSingle(); p.LogoutTime = r.ReadSingle(); p.ClimbTime = r.ReadSingle();
                 p.Kills = r.ReadInt32(); p.Deaths = r.ReadInt32(); p.Streak = r.ReadInt32(); p.BestStreak = r.ReadInt32();

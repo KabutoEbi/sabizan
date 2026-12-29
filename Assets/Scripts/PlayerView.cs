@@ -18,6 +18,8 @@ namespace Sabizan
         int lastEvent = -1;
         Vector3 lastPosition;
         float gait;
+        int attackId;
+        float lastAttackTime, displayTime;
         public PlayerView(int id)
         {
             Root = new GameObject("Ronin " + id);
@@ -38,8 +40,8 @@ namespace Sabizan
                 leftLeg.GetComponent<Renderer>(), rightLeg.GetComponent<Renderer>(),
                 leftArm.GetComponent<Renderer>(), rightArm.GetComponent<Renderer>() };
             character = Ual2Character.Create(Root.transform);
-            blade = Part("Uchigatana", PrimitiveType.Cube, Vector3.zero, new Vector3(.035f, .07f, 1.45f), steel);
-            handle = Part("Hilt", PrimitiveType.Cube, Vector3.zero, new Vector3(.06f, .08f, .3f), wood);
+            blade = Part("Uchigatana", PrimitiveType.Cube, Vector3.zero, new Vector3(.035f, .07f, SwordMotion.BladeLength), steel);
+            handle = Part("Hilt", PrimitiveType.Cube, Vector3.zero, new Vector3(.06f, .08f, 2 * SwordMotion.HalfHilt), wood);
             sheath = Part("Saya", PrimitiveType.Cube, new Vector3(-.3f, .75f, -.35f), new Vector3(.08f, .1f, 1.25f), wood);
             sheath.localRotation = Quaternion.Euler(5, -20, 0);
             wakizashi = Part("Wakizashi", PrimitiveType.Cube, new Vector3(-.33f, .85f, -.1f), new Vector3(.08f, .08f, .65f), wood);
@@ -89,7 +91,8 @@ namespace Sabizan
             foreach (var renderer in placeholderBody) renderer.enabled = character == null && !p.Dead;
             sheath.GetComponent<Renderer>().enabled = !p.Dead;
             wakizashi.GetComponent<Renderer>().enabled = !p.Dead;
-            character?.Update(p, bodyRenderer.sharedMaterial, dt);
+            UpdateAttackClock(p, dt);
+            character?.Update(p, bodyRenderer.sharedMaterial, dt, displayTime);
             bool seppuku = p.Dead && p.Effect == 5;
             if (seppuku)
             {
@@ -100,17 +103,34 @@ namespace Sabizan
             }
             else { wakizashi.localPosition = new Vector3(-.33f, .85f, -.1f); wakizashi.localRotation = Quaternion.Euler(0, -25, 0); }
             blade.gameObject.SetActive(p.Drawn && !p.Dead); handle.gameObject.SetActive(p.Drawn && !p.Dead);
-            if (p.Drawn)
+            if (p.Drawn && !p.Dead)
             {
-                GameSimulation.Blade(p, p.Attacking ? p.AttackTime : Rules.AttackDuration, out var a, out var b);
-                var start = WorldView.Unity(a); var end = WorldView.Unity(b);
-                if (!p.Attacking && !p.Guarding) end = start + Root.transform.forward * .5f + Vector3.up * 1.35f;
+                GameSimulation.Blade(p, displayTime, out var a, out var b);
+                // Apply the same interpolated origin and yaw to both the rig and the sword.
+                var origin = WorldView.Unity(p.Position);
+                var facing = Quaternion.Euler(0, p.Yaw * Mathf.Rad2Deg, 0);
+                var toView = Root.transform.rotation * Quaternion.Inverse(facing);
+                var start = Root.transform.position + toView * (WorldView.Unity(a) - origin);
+                var end = start + toView * WorldView.Unity(b - a);
                 var direction = (end - start).normalized;
-                blade.position = (start + end) * .5f; blade.rotation = Quaternion.LookRotation(direction);
-                blade.localScale = new Vector3(.035f, .07f, Vector3.Distance(start, end));
-                handle.position = start + direction * .08f; handle.rotation = blade.rotation;
-                rightArm.rotation = Quaternion.LookRotation(direction) * Quaternion.Euler(65, 0, 0);
-                leftArm.localRotation = p.Guarding ? Quaternion.Euler(-65, 0, -20) : Quaternion.identity;
+                var grip = start - direction * SwordMotion.HalfHilt;
+                if (character != null)
+                    character.PoseSword(grip, end, p.Guarding ? 1 : SwordMotion.Extension(displayTime));
+
+                handle.SetPositionAndRotation(grip, Quaternion.LookRotation(direction, Root.transform.up));
+                blade.SetPositionAndRotation((start + end) * .5f, handle.rotation);
+                if (character == null)
+                {
+                    AimSleeve(rightArm, .38f, grip + direction * .06f, height);
+                    AimSleeve(leftArm, -.38f, grip - direction * .06f, height);
+                }
+            }
+            else if (character == null)
+            {
+                leftArm.localPosition = new Vector3(-.38f, height + .1f, 0);
+                rightArm.localPosition = new Vector3(.38f, height + .1f, 0);
+                leftArm.localRotation = rightArm.localRotation = Quaternion.identity;
+                leftArm.localScale = rightArm.localScale = new Vector3(.23f, .3f, .25f);
             }
             if (lastEvent >= 0 && p.EventId != lastEvent)
             {
@@ -121,6 +141,25 @@ namespace Sabizan
             if (p.Rolling && p.DodgeTime > 0) body.localRotation = Quaternion.Euler((1 - p.DodgeTime / .52f) * 360, 0, 0);
             else body.localRotation = Quaternion.identity;
         }
+        void AimSleeve(Transform sleeve, float side, Vector3 hand, float height)
+        {
+            var shoulder = Root.transform.TransformPoint(side, height + .35f, 0);
+            sleeve.position = (shoulder + hand) * .5f;
+            sleeve.rotation = Quaternion.FromToRotation(Vector3.up, hand - shoulder);
+            sleeve.localScale = new Vector3(.23f, Vector3.Distance(shoulder, hand) * .5f, .25f);
+        }
+
+        void UpdateAttackClock(PlayerState p, float dt)
+        {
+            // Advance between 30 Hz samples, never predicting more than one tick ahead.
+            if (p.AttackTime != lastAttackTime || attackId != p.AttackId)
+                displayTime = p.AttackTime;
+            else
+                displayTime = Mathf.Max(0, Mathf.Max(p.AttackTime - Rules.Dt, displayTime - dt));
+            attackId = p.AttackId;
+            lastAttackTime = p.AttackTime;
+        }
+
         public void Dispose()
         {
             character?.Dispose();

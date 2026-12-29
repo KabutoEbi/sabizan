@@ -40,6 +40,8 @@ internal static class Program
         Test("death reconnect uses a random unoccupied spawn", SpawnSelection);
         Test("step and roll use movement direction and spend stamina", Dodge);
         Test("attack input draws the sword and preserves the swing direction", AttackDirection);
+        Test("grip steering, momentum and prediction roundtrip", SwordControl);
+        Test("blade accelerates through center and eases into recovery", AttackTiming);
         Test("one swing hits multiple people only once", MultiHit);
         Test("body multipliers and lethal neck contact", BodyParts);
         Test("guard, deflect and attacking blade collisions", Guards);
@@ -73,6 +75,14 @@ internal static class Program
     static void Strike(PlayerState p, float pitch = 0)
     {
         p.Drawn = true; p.AttackId++; p.AttackTime = Rules.Recovery + Rules.Active / 2 + Rules.Dt;
+        p.Pitch = pitch;
+        p.Sword = SwordMotion.Ready(p);
+        float remaining = p.AttackTime;
+        for (int tick = 1; tick <= 9; tick++)
+        {
+            p.AttackTime = remaining + (9 - tick) * Rules.Dt;
+            p.Sword.Advance(p, default);
+        }
         Input(p, p.Crouched ? Buttons.Crouch : Buttons.None, pitch: pitch);
     }
     static void Movement()
@@ -143,6 +153,63 @@ internal static class Program
         Check(roll.DodgeTime > step.DodgeTime && roll.Rolling && roll.Position.Z < 0 &&
             roll.Stamina == Rules.MaxStamina - Rules.RollCost, "neutral roll did not move backward or spend stamina");
     }
+    static void SwordControl()
+    {
+        var p = new PlayerState();
+        GameSimulation.MoveActor(p, new PlayerInput { Buttons = Buttons.Attack });
+        for (int tick = 0; tick < 7; tick++) GameSimulation.MoveActor(p, default);
+        var unsteered = p.Copy();
+        var resting = SwordMotion.Ready(p);
+        resting.AngularVelocity = resting.Direction * 12;
+        Check(!resting.Cutting, "rotation along blade counted as a cut");
+        resting.AngularVelocity = Vector3.UnitX * 5;
+        Check(resting.Cutting, "fast slash ignored");
+        var drag = new PlayerInput { HandY = .8f, HandX = -.25f };
+        using (var reader = Wire.Read(Wire.Input(drag)))
+        {
+            reader.ReadByte();
+            var received = Wire.ReadInput(reader);
+            Check(received.HandY == drag.HandY && received.HandX == drag.HandX, "hand input roundtrip");
+        }
+        Check(!new PlayerInput { HandX = float.NaN }.IsValid && !new PlayerInput { HandY = 2 }.IsValid &&
+              !new PlayerInput { HandX = .8f, HandY = .8f }.IsValid, "hand bounds");
+        var snap = new Snapshot { Players = new[] { p } };
+        using (var reader = Wire.Read(Wire.Snapshot(snap)))
+        {
+            reader.ReadByte();
+            var predicted = Wire.ReadSnapshot(reader).Players[0];
+            var before = p.Sword;
+            for (int tick = 0; tick < 3; tick++)
+            {
+                GameSimulation.MoveActor(p, drag);
+                GameSimulation.MoveActor(predicted, drag);
+                GameSimulation.MoveActor(unsteered, default);
+                Check(p.Sword.Grip == predicted.Sword.Grip && p.Sword.Direction == predicted.Sword.Direction, "sword replay diverged");
+            }
+            Check(p.Sword.Direction.Y > unsteered.Sword.Direction.Y + .18f, "drag did not lift blade");
+            Check(p.Sword.Grip != unsteered.Sword.Grip && p.Sword.AngularVelocity != before.AngularVelocity, "grip or momentum frozen");
+            GameSimulation.Blade(p, p.AttackTime + Rules.Dt, out var root, out var tip);
+            Check(Vector3.Distance(Vector3.Normalize(tip - root), p.PreviousSword.Direction) < .0001f, "sweep skipped prior pose");
+        }
+    }
+    static void AttackTiming()
+    {
+        var player = new PlayerState();
+        GameSimulation.MoveActor(player, new PlayerInput { Buttons = Buttons.Attack });
+        float firstSpeed = 0, peak = 0, lastSpeed = 0;
+        for (int tick = 1; tick <= 24; tick++)
+        {
+            GameSimulation.MoveActor(player, default);
+            GameSimulation.Blade(player, player.AttackTime, out var root, out var tip);
+            Check(MathF.Abs(Vector3.Distance(root, tip) - SwordMotion.BladeLength) < .0001f, "blade length");
+            if (!player.ActiveBlade) continue;
+            float speed = player.Sword.AngularVelocity.Length();
+            if (firstSpeed == 0) firstSpeed = speed;
+            peak = MathF.Max(peak, speed);
+            lastSpeed = speed;
+        }
+        Check(peak > 2 * firstSpeed && peak > 2 * lastSpeed, $"swing speed {firstSpeed}/{peak}/{lastSpeed}");
+    }
     static void AttackDirection()
     {
         foreach (float angle in new[] { 0f, MathF.PI / 4, MathF.PI / 2 })
@@ -157,10 +224,18 @@ internal static class Program
             Step(sim);
             Check(player.Swing == angle, "later input changed the active swing");
 
-            GameSimulation.Blade(player, Rules.Recovery + Rules.Active, out _, out var firstTip);
-            GameSimulation.Blade(player, Rules.Recovery, out _, out var lastTip);
+            Input(player);
+            for (int tick = 0; tick < Rules.TickRate && !player.ActiveBlade; tick++) Step(sim);
+            Check(player.ActiveBlade, "attack never became active");
+            GameSimulation.Blade(player, player.AttackTime, out _, out var firstTip);
+            for (int tick = 0; tick < Rules.TickRate && player.ActiveBlade; tick++) Step(sim);
+            Check(!player.ActiveBlade, "attack never recovered");
+            GameSimulation.Blade(player, player.AttackTime, out _, out var lastTip);
             var expected = new Vector3(MathF.Cos(angle), MathF.Sin(angle), 0);
-            Check(Vector3.Dot(Vector3.Normalize(lastTip - firstTip), expected) > .999f, "blade moved outside the input plane");
+            // Inertia changes depth at the ends. Check the cut as seen in the input plane.
+            var cut = lastTip - firstTip;
+            cut.Z = 0;
+            Check(Vector3.Dot(Vector3.Normalize(cut), expected) > .98f, $"swing {angle} moved along {cut}");
 
             Input(player);
             Step(sim, Rules.TickRate);

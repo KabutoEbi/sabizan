@@ -35,6 +35,7 @@ namespace Sabizan
         static readonly Color LobbyRed = new Color32(164, 33, 39, 255);
         string host = "127.0.0.1", portText = "7777", playerName = "Ronin", playerId = "", status = "", binding;
         int sequence, serverPort = 7777;
+        Vector2 handOffset;
         float accumulator, yaw, pitch = .2f, swing, latency, lastMouseTime, cameraKick;
         Buttons pending;
         Vector2 scroll;
@@ -134,12 +135,21 @@ namespace Sabizan
             }
             if (client == null || snapshot == null || paused || leaving || mouse == null) return;
             var delta = mouse.delta.ReadValue();
-            yaw += delta.x * settings.Sensitivity * Mathf.Deg2Rad;
-            yaw = Mathf.Repeat(yaw + Mathf.PI, 2 * Mathf.PI) - Mathf.PI;
-            pitch = Mathf.Clamp(pitch - delta.y * settings.Sensitivity * Mathf.Deg2Rad, -1.1f, 1.1f);
-            if (delta.sqrMagnitude > 1) { swing = Mathf.Atan2(delta.y, delta.x); lastMouseTime = Time.unscaledTime; }
-            if (settings.Pressed("Attack"))
+            bool pressed = settings.Pressed("Attack");
+            bool steering = !pressed && settings.Held("Attack") &&
+                (predicted?.AttackTime > Rules.Recovery || (pending & Buttons.Attack) != 0);
+            if (steering)
+                handOffset = Vector2.ClampMagnitude(handOffset + delta * (settings.Sensitivity * Mathf.Deg2Rad * 2), 1);
+            else
             {
+                yaw += delta.x * settings.Sensitivity * Mathf.Deg2Rad;
+                yaw = Mathf.Repeat(yaw + Mathf.PI, 2 * Mathf.PI) - Mathf.PI;
+                pitch = Mathf.Clamp(pitch - delta.y * settings.Sensitivity * Mathf.Deg2Rad, -1.1f, 1.1f);
+                if (delta.sqrMagnitude > 1) { swing = Mathf.Atan2(delta.y, delta.x); lastMouseTime = Time.unscaledTime; }
+            }
+            if (pressed)
+            {
+                handOffset = Vector2.zero;
                 if (Time.unscaledTime - lastMouseTime > .25f) swing = 0;
                 pending |= Buttons.Attack;
             }
@@ -162,6 +172,11 @@ namespace Sabizan
                 if (settings.Held("Walk")) input.Buttons |= Buttons.Walk;
                 if (settings.Held("Sprint")) input.Buttons |= Buttons.Sprint;
                 if (settings.Held("Crouch")) input.Buttons |= Buttons.Crouch;
+                if (predicted.AttackTime > Rules.Recovery || (pending & Buttons.Attack) != 0)
+                {
+                    input.HandX = handOffset.x;
+                    input.HandY = handOffset.y;
+                }
                 if (settings.Held("Guard")) input.Buttons |= Buttons.Guard;
                 if (settings.Held("Deflect")) input.Buttons |= Buttons.Deflect;
             }
@@ -479,7 +494,7 @@ namespace Sabizan
                 if (GUILayout.Button(settings.Label(entry.Key), GUILayout.Width(190), GUILayout.Height(28))) binding = entry.Key;
                 GUILayout.EndHorizontal();
             }
-            GUILayout.Label("Swing direction follows your latest mouse movement.\nDeflect redirects a strike with a narrower guard.\nStep and roll have no invulnerability.", smallStyle);
+            GUILayout.Label("Click to cut along your last mouse movement. Hold attack and drag to steer the sword.\nDeflect redirects a strike with a narrower guard.\nStep and roll have no invulnerability.", smallStyle);
             GUILayout.EndScrollView();
             if (GUILayout.Button("Save & back", buttonStyle)) { settings.Save(); binding = null; showSettings = false; }
         }

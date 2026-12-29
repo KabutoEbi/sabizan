@@ -131,6 +131,11 @@ namespace Sabizan.Core
             p.MealCooldown = Math.Max(0, p.MealCooldown - dt);
             p.CombatTime = Math.Max(0, p.CombatTime - dt);
             p.AttackTime = Math.Max(0, p.AttackTime - dt);
+            if (p.Attacking)
+            {
+                p.PreviousSword = p.Sword;
+                p.Sword.Advance(p, input);
+            }
             p.DodgeTime = Math.Max(0, p.DodgeTime - dt);
             if (p.Eating)
             {
@@ -161,6 +166,7 @@ namespace Sabizan.Core
             if (!busy && p.CanFight && input.Has(Buttons.Attack) && p.Stamina >= Rules.AttackCost)
             {
                 p.Stamina -= Rules.AttackCost; p.Drawn = true; p.AttackTime = Rules.AttackDuration;
+                p.Sword = p.PreviousSword = SwordMotion.Ready(p);
                 p.Swing = input.Swing; p.AttackId++; p.CombatTime = Rules.CombatTimeout;
                 p.Guarding = p.Deflecting = false;
             }
@@ -215,21 +221,36 @@ namespace Sabizan.Core
 
         public static void Blade(PlayerState p, float attackTime, out Vector3 root, out Vector3 tip)
         {
-            var forward = Rules.Forward(p.Yaw);
-            var right = Rules.Right(p.Yaw);
-            var up = Vector3.UnitY;
-            var aim = forward * (float)Math.Cos(p.Pitch) + up * (float)Math.Sin(p.Pitch);
-            var plane = right * (float)Math.Cos(p.Swing) + (up * (float)Math.Cos(p.Pitch) - forward * (float)Math.Sin(p.Pitch)) * (float)Math.Sin(p.Swing);
-            root = p.Position + up * (p.Crouched ? .8f : 1.15f) + forward * .25f;
+            var pose = SwordMotion.Ready(p);
             if (p.Guarding)
             {
-                root += forward * .45f - plane * .55f;
-                tip = root + plane * 1.1f + up * .35f;
-                return;
+                var up = Vector3.UnitY;
+                var vertical = up * (float)Math.Cos(p.Pitch) - Rules.Forward(p.Yaw) * (float)Math.Sin(p.Pitch);
+                var plane = Rules.Right(p.Yaw) * (float)Math.Cos(p.Swing) + vertical * (float)Math.Sin(p.Swing);
+                pose.Grip = Rules.Forward(p.Yaw) * .35f + up * (p.Crouched ? .84f : 1.28f) - plane * .1f;
+                pose.Direction = Rules.Unit(plane + up * .3f);
             }
-            float progress = Rules.Clamp((Rules.AttackDuration - attackTime - Rules.Windup) / Rules.Active, 0, 1);
-            float angle = -1.3f + progress * 2.6f;
-            tip = root + (aim * (float)Math.Cos(angle) + plane * (float)Math.Sin(angle)) * 1.8f;
+            else if (p.Attacking)
+            {
+                pose = p.Sword;
+                // Collision sweeps sample the actual previous tick. Render frames
+                // between ticks can advance the current pose by at most one tick.
+                float offset = attackTime - p.AttackTime;
+                if (offset > 0)
+                {
+                    float t = Rules.Clamp(offset / Rules.Dt, 0, 1);
+                    pose.Grip = Vector3.Lerp(pose.Grip, p.PreviousSword.Grip, t);
+                    pose.Direction = Rules.Unit(Vector3.Lerp(pose.Direction, p.PreviousSword.Direction, t));
+                }
+                else if (offset < 0)
+                {
+                    float dt = Math.Min(-offset, Rules.Dt);
+                    pose.Grip += pose.Velocity * dt;
+                    pose.Direction = Rules.Unit(pose.Direction + Vector3.Cross(pose.AngularVelocity, pose.Direction) * dt);
+                }
+            }
+            root = p.Position + pose.Grip + pose.Direction * SwordMotion.HalfHilt;
+            tip = root + pose.Direction * SwordMotion.BladeLength;
         }
 
         struct Hit { public PlayerState Attacker, Victim; public float Damage; public bool Fatal; }
@@ -284,7 +305,9 @@ namespace Sabizan.Core
                             if (facing > (target.Deflecting ? .55f : .15f) && SegmentDistance(root, tip, g0, g1) < (target.Deflecting ? .38f : .5f))
                             { blocked = true; break; }
                         }
-                        BodyContact(target, root, tip, ref damage, ref fatal);
+                        // A blade held still can meet a guard but cannot deliver a cut.
+                        if (attacker.Sword.Cutting)
+                            BodyContact(target, root, tip, ref damage, ref fatal);
                     }
                     if (blocked)
                     {
@@ -315,13 +338,20 @@ namespace Sabizan.Core
         }
         readonly Dictionary<int, int> attackVersions = new Dictionary<int, int>();
 
+        static void Rebound(PlayerState p)
+        {
+            p.AttackTime = Math.Min(p.AttackTime, Rules.Recovery);
+            p.Sword.AngularVelocity *= -.32f;
+            p.Sword.Velocity *= -.25f;
+        }
+
         static void Clash(PlayerState attacker, PlayerState other, bool deflect)
         {
-            attacker.AttackTime = Math.Min(attacker.AttackTime, Rules.Recovery);
+            Rebound(attacker);
             attacker.Stun = deflect ? .2f : .12f;
             attacker.Stamina = Math.Max(0, attacker.Stamina - 6);
             other.Stamina = Math.Max(0, other.Stamina - (deflect ? 5 : 10));
-            if (other.Attacking) other.AttackTime = Math.Min(other.AttackTime, Rules.Recovery);
+            if (other.Attacking) Rebound(other);
             attacker.CombatTime = other.CombatTime = Rules.CombatTimeout;
             attacker.Signal(2); other.Signal(2);
         }
